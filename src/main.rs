@@ -18,6 +18,8 @@ mod ast;
 mod c_ast;
 mod cpp_ast;
 mod txt_format;
+#[cfg(test)]
+mod rules_tests;
 
 fn main() {
     let Some(cli) = parser::parse_args() else {

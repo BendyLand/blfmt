@@ -200,6 +200,15 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 result += format!("{}\n\n", declaration_list).as_str();
                 last_group_kind = "declaration_list";
             },
+            "macro_type_specifier" => {
+                pending_incomplete_decl = false;
+                if last_group_kind.contains("preproc") {
+                    result += "\n";
+                }
+                let macro_type_specifier = handle_macro_type_specifier(child, src);
+                result += format!("{}\n\n", macro_type_specifier).as_str();
+                last_group_kind = "macro_type_specifier";
+            },
             ";" => (), // handled in functions above
             _ => println!("Unknown c grammar name 1: {}\n", &child.grammar_name()),
         }
@@ -222,7 +231,21 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
             "identifier" => result += ast::handle_identifier(&CTX, node, src),
             "(" => result += "(",
             ")" => result += ")",
+            "," => result += ", ",
             "type_descriptor" => result += ast::handle_type_descriptor(&CTX, node, src).as_str(),
+            "number_literal" => result += ast::handle_number_literal(node, src),
+            "string_literal" => result += ast::handle_string_literal(&CTX, node, src).as_str(),
+            "binary_expression" => result += ast::handle_binary_expression(&CTX, node, src).as_str(),
+            "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
+            "ERROR" => {
+                let raw_err = ast::handle_error(&CTX, node, src);
+                let normalized = raw_err.split_whitespace().collect::<Vec<_>>().join(" ");
+                let spaced = utils::ensure_space_after_char(&normalized, ',');
+                result += &spaced;
+                if spaced.ends_with(',') {
+                    result += " ";
+                }
+            },
             _ => println!("You shouldn't be here (c macro_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
