@@ -341,6 +341,36 @@ pub fn append_expr_comment(
     }
 }
 
+pub fn append_param_comment(
+    result: &mut String,
+    comment: &str,
+    start_byte: usize,
+    end_byte: usize,
+    src: &str,
+) {
+    let clean_trim = comment
+        .trim_start_matches(COMMENT_OFFSET_SENTINEL)
+        .trim_start_matches(COMMENT_COL0_SENTINEL)
+        .trim_start();
+    let is_line_comment = clean_trim.starts_with("//");
+    if !is_line_comment && !clean_trim.contains('\n') {
+        if let Some(gap) = trailing_comment_gap(start_byte, src) {
+            while result.ends_with(' ') || result.ends_with('\t') {
+                result.pop();
+            }
+            if !gap.is_empty() && !result.ends_with('(') {
+                result.push(' ');
+            }
+            result.push_str(clean_trim);
+            if matches!(src.as_bytes().get(end_byte), Some(b' ' | b'\t')) {
+                result.push(' ');
+            }
+            return;
+        }
+    }
+    append_expr_comment(result, comment, start_byte, end_byte, src);
+}
+
 pub fn strip_trailing_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_string = false;
@@ -4162,10 +4192,12 @@ pub fn fix_stars(file: &str) -> String {
                 }
                 // Collapse ` **` after a type name into `**` (e.g., `Task ** tasks` -> `Task** tasks`)
                 if c == '*' && chars[i - 1] == ' ' && chars[i + 1] == '*' {
-                    let prev_non_space = temp_line.trim_end().chars().last();
+                    let trimmed_prev = temp_line.trim_end();
+                    let prev_non_space = trimmed_prev.chars().last();
                     let prev_w = last_word(&temp_line);
                     if let Some(p) = prev_non_space {
-                        if (p.is_alphanumeric() || p == '_' || p == '>') && !is_non_type_keyword(prev_w) {
+                        let is_tmpl_gt = p == '>' && !trimmed_prev.ends_with("->");
+                        if (p.is_alphanumeric() || p == '_' || is_tmpl_gt) && !is_non_type_keyword(prev_w) {
                             while temp_line.ends_with(' ') {
                                 temp_line.pop();
                             }
@@ -4175,10 +4207,13 @@ pub fn fix_stars(file: &str) -> String {
                         }
                     }
                 }
-                // `Type*name` -> `Type* name` (unless `operator*` or multi-dereference `**p`)
+                // `Type*name` -> `Type* name` (unless `operator*`, `->*` pointer-to-member, or multi-dereference `**p`)
                 if c == '*'
                     && (chars[i + 1].is_alphanumeric() || chars[i + 1] == '_')
-                    && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_' || chars[i - 1] == '*' || chars[i - 1] == '>')
+                    && (chars[i - 1].is_alphanumeric()
+                        || chars[i - 1] == '_'
+                        || chars[i - 1] == '*'
+                        || (chars[i - 1] == '>' && !(i >= 2 && chars[i - 2] == '-')))
                     && last_word(&temp_line) != "operator"
                 {
                     let is_type_star = if chars[i - 1] == '*' {
@@ -4186,7 +4221,7 @@ pub fn fix_stars(file: &str) -> String {
                         before_stars
                             .chars()
                             .last()
-                            .map(|ch| ch.is_alphanumeric() || ch == '_' || ch == '>')
+                            .map(|ch| ch.is_alphanumeric() || ch == '_' || (ch == '>' && !before_stars.ends_with("->")))
                             .unwrap_or(false)
                             && !is_non_type_keyword(last_word(before_stars))
                     } else {
@@ -4204,10 +4239,14 @@ pub fn fix_stars(file: &str) -> String {
                     && chars[i - 1] == ' '
                     && (chars[i + 1].is_alphanumeric() || chars[i + 1] == '_')
                 {
-                    let prev_non_space = temp_line.trim_end().chars().last();
+                    let trimmed_prev = temp_line.trim_end();
+                    let prev_non_space = trimmed_prev.chars().last();
                     let prev_w = last_word(&temp_line);
                     if let Some(p) = prev_non_space {
-                        let is_template_close = p == '>' && temp_line.trim_end().len() >= 2 && !temp_line.trim_end()[..temp_line.trim_end().len() - 1].ends_with(' ');
+                        let is_template_close = p == '>'
+                            && !trimmed_prev.ends_with("->")
+                            && trimmed_prev.len() >= 2
+                            && !trimmed_prev[..trimmed_prev.len() - 1].ends_with(' ');
                         if (p.is_alphanumeric() || p == '_' || p == '*' || is_template_close) && !is_non_type_keyword(prev_w) {
                             temp_line.pop();
                             temp_line.push('*');
@@ -4490,9 +4529,14 @@ fn remove_reference_spaces_single(line: &str, initial_after_eq: bool) -> (String
                     && !result.contains("!(")
                     && (!inside_angles || i + 3 >= chars.len() || chars[i + 3] != ' ');
                 let prev_w = last_word(&result);
+                let is_fn_cv_qual = matches!(prev_w, "const" | "volatile") && {
+                    let before_cv = result.trim_end().strip_suffix(prev_w).unwrap_or("").trim_end();
+                    before_cv.ends_with(')')
+                };
                 let skip = c == ' '
                     && (is_single_ref || is_rvalue_ref)
                     && !is_non_type_keyword(prev_w)
+                    && !is_fn_cv_qual
                     && (chars[i - 1].is_alphanumeric()
                         || chars[i - 1] == '_'
                         || chars[i - 1] == '>'
@@ -4690,12 +4734,18 @@ fn remove_unnecessary_spaces_single(line: &str) -> String {
                 continue;
             }
             // Remove space before `[` only when attached to an identifier/type/subscript (`arr [0]` -> `arr[0]`),
-            // NOT before a C++ lambda capture (`= [x]`, `, [x]`, `return [x]`)!
+            // NOT before a C++ lambda capture or structured binding (`= [x]`, `, [x]`, `return [x]`, `auto [x, y]`)!
             if next == '[' && c == ' ' {
                 let prev_non_space = result.trim_end().chars().last();
                 let prev_w = last_word(&result);
                 if let Some(p) = prev_non_space {
-                    if (p.is_alphanumeric() || p == '_' || p == ']' || p == ')') && prev_w != "return" && prev_w != "delete" {
+                    if (p.is_alphanumeric() || p == '_' || p == ']' || p == ')')
+                        && prev_w != "return"
+                        && prev_w != "delete"
+                        && prev_w != "auto"
+                        && prev_w != "co_return"
+                        && prev_w != "co_yield"
+                    {
                         i += 1;
                         continue;
                     }

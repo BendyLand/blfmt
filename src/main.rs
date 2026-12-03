@@ -20,6 +20,8 @@ mod cpp_ast;
 mod txt_format;
 #[cfg(test)]
 mod rules_tests;
+#[cfg(test)]
+mod edge_case_tests;
 
 fn main() {
     let Some(cli) = parser::parse_args() else {

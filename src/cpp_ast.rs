@@ -25,6 +25,7 @@ impl ast::AstLang for CppAst {
             "alias_declaration" => Some(Cow::Owned(handle_alias_declaration(node, src))),
             "base_class_clause" => Some(Cow::Owned(handle_base_class_clause(node, src))),
             "class_specifier" => Some(Cow::Owned(handle_class_specifier(node, src))),
+            "concept_definition" => Some(Cow::Owned(handle_concept_definition(node, src))),
             "condition_clause" => Some(Cow::Owned(handle_condition_clause(node, src))),
             "decltype" => Some(Cow::Owned(handle_decltype(node, src))),
             "default_method_clause" => Some(Cow::Owned(handle_default_method_clause(node, src))),
@@ -35,6 +36,7 @@ impl ast::AstLang for CppAst {
             "destructor_name" => Some(Cow::Owned(handle_destructor_name(node, src))),
             "explicit_function_specifier" => Some(Cow::Owned(handle_explicit_function_specifier(node, src))),
             "field_initializer_list" => Some(Cow::Owned(handle_field_initializer_list(node, src))),
+            "fold_expression" => Some(Cow::Owned(handle_fold_expression(node, src))),
             "for_range_loop" => Some(Cow::Owned(handle_for_range_loop(node, src))),
             "friend_declaration" => Some(Cow::Owned(handle_friend_declaration(node, src))),
             "lambda_expression" => Some(Cow::Owned(handle_lambda_expression(node, src))),
@@ -50,7 +52,10 @@ impl ast::AstLang for CppAst {
             "pointer_type_declarator" => Some(Cow::Owned(handle_pointer_type_declarator(node, src))),
             "pure_virtual_clause" => Some(Cow::Owned(handle_pure_virtual_clause(node, src))),
             "qualified_identifier" => Some(Cow::Owned(handle_qualified_identifier(node, src))),
+            "ref_qualifier" => Some(Cow::Borrowed(handle_ref_qualifier(node, src))),
             "reference_declarator" => Some(Cow::Owned(handle_reference_declarator(node, src))),
+            "requires_clause" => Some(Cow::Owned(handle_requires_clause(node, src))),
+            "requires_expression" => Some(Cow::Owned(handle_requires_expression(node, src))),
             "static_assert_declaration" => Some(Cow::Owned(handle_static_assert_declaration(node, src))),
             "structured_binding_declarator" => Some(Cow::Owned(handle_structured_binding_declarator(node, src))),
             "subscript_argument_list" => Some(Cow::Owned(handle_subscript_argument_list(node, src))),
@@ -63,6 +68,7 @@ impl ast::AstLang for CppAst {
             "trailing_return_type" => Some(Cow::Owned(handle_trailing_return_type(node, src))),
             "try_statement" => Some(Cow::Owned(handle_try_statement(node, src))),
             "using_declaration" => Some(Cow::Owned(handle_using_declaration(node, src))),
+            "user_defined_literal" => Some(Cow::Borrowed(handle_user_defined_literal(node, src))),
             "variadic_parameter_declaration" => Some(Cow::Owned(handle_variadic_parameter_declaration(node, src))),
             "virtual_specifier" => Some(Cow::Borrowed(handle_virtual_specifier(node, src))),
             _ => None,
@@ -124,9 +130,20 @@ impl ast::AstLang for CppAst {
             "->" => *temp += "operator->",
             "operator" => *temp += "operator",
             "const" => *temp += " const",
+            "volatile" => *temp += " volatile",
+            "mutable" => *temp += " mutable",
+            "constexpr" => *temp += " constexpr",
+            "consteval" => *temp += " consteval",
             "override" => *temp += " override",
             "final" => *temp += " final",
             "noexcept" => *temp += " noexcept",
+            "ref_qualifier" => {
+                *temp += " ";
+                *temp += handle_ref_qualifier(subnode, src);
+            },
+            "requires_clause" => {
+                *temp += format!(" {}", handle_requires_clause(subnode, src)).as_str();
+            },
             "reference_declarator" => {
                 *temp += &handle_reference_declarator(subnode, src);
             },
@@ -214,6 +231,19 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
             "declaration" => {
                 let missing_semi = ast::node_has_missing_semicolon(child);
                 let declaration = ast::handle_declaration(&CTX, child, src);
+                if declaration.trim() == ";"
+                    && last_group_kind == "ERROR"
+                    && !result.trim_end().ends_with(';')
+                    && !result.trim_end().ends_with('}')
+                {
+                    while result.ends_with('\n') {
+                        result.pop();
+                    }
+                    result += ";\n\n";
+                    pending_incomplete_decl = false;
+                    last_group_kind = "declaration";
+                    continue;
+                }
                 if pending_incomplete_decl {
                     utils::merge_incomplete_decl_into_result(&mut result, &declaration);
                 } else {
@@ -238,6 +268,19 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
             "expression_statement" => {
                 let missing_semi = ast::node_has_missing_semicolon(child);
                 let expression_statement = ast::handle_expression_statement(&CTX, child, src);
+                if expression_statement.trim() == ";"
+                    && last_group_kind == "ERROR"
+                    && !result.trim_end().ends_with(';')
+                    && !result.trim_end().ends_with('}')
+                {
+                    while result.ends_with('\n') {
+                        result.pop();
+                    }
+                    result += ";\n\n";
+                    pending_incomplete_decl = false;
+                    last_group_kind = "expression_statement";
+                    continue;
+                }
                 if pending_incomplete_decl {
                     utils::merge_incomplete_decl_into_result(&mut result, &expression_statement);
                     pending_incomplete_decl = missing_semi;
@@ -421,6 +464,12 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 let alias_declaration = handle_alias_declaration(child, src);
                 result += format!("{}\n\n", alias_declaration).as_str();
                 last_group_kind = "alias_declaration";
+            },
+            "concept_definition" => {
+                if last_group_kind != "concept_definition" { result += "\n"; }
+                let concept_definition = handle_concept_definition(child, src);
+                result += format!("{}\n\n", concept_definition).as_str();
+                last_group_kind = "concept_definition";
             },
             "static_assert_declaration" => {
                 if last_group_kind != "static_assert_declaration" { result += "\n"; }
@@ -859,6 +908,10 @@ fn handle_qualified_identifier(root: Node, src: &str) -> String {
                 let dependent_name = handle_dependent_name(node, src);
                 result += &dependent_name;
             },
+            "pointer_type_declarator" => {
+                let ptd = handle_pointer_type_declarator(node, src);
+                result += ptd.replacen("* ", "*", 1).as_str();
+            },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
                 if result.chars().last().map(|c| c.is_ascii_alphanumeric() || c == '_').unwrap_or(false)
@@ -1087,6 +1140,18 @@ fn handle_condition_clause(root: Node, src: &str) -> String {
                 let sizeof_expression = ast::handle_sizeof_expression(&CTX, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &ast::handle_alignof_expression(&CTX, node, src);
+            },
+            "fold_expression" => {
+                result += &handle_fold_expression(node, src);
+            },
+            "user_defined_literal" => {
+                result += handle_user_defined_literal(node, src);
+            },
+            "requires_expression" => {
+                result += &handle_requires_expression(node, src);
+            },
             "string_literal" => {
                 let string_literal = ast::handle_string_literal(&CTX, node, src);
                 result += &string_literal;
@@ -1203,6 +1268,18 @@ fn handle_subscript_argument_list(root: Node, src: &str) -> String {
             "sizeof_expression" => {
                 let sizeof_expression = ast::handle_sizeof_expression(&CTX, node, src);
                 result += &sizeof_expression;
+            },
+            "alignof_expression" => {
+                result += &ast::handle_alignof_expression(&CTX, node, src);
+            },
+            "fold_expression" => {
+                result += &handle_fold_expression(node, src);
+            },
+            "user_defined_literal" => {
+                result += handle_user_defined_literal(node, src);
+            },
+            "requires_expression" => {
+                result += &handle_requires_expression(node, src);
             },
             "assignment_expression" => {
                 let assignment_expression = ast::handle_assignment_expression(&CTX, node, src);
@@ -1386,6 +1463,10 @@ fn handle_class_specifier(root: Node, src: &str) -> String {
                 let attribute = ast::handle_attribute(node, src);
                 result += format!(" {}", attribute).as_str();
             },
+            "alignas_qualifier" | "alignas_specifier" => {
+                let alignas = ast::handle_alignas_qualifier(&CTX, node, src);
+                result += format!(" {}", alignas).as_str();
+            },
             "field_declaration_list" => {
                 let field_declaration_list = ast::handle_field_declaration_list(&CTX, node, src);
                 result = result.trim_end().to_string();
@@ -1441,6 +1522,14 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
             "friend_declaration" => {
                 let friend_declaration = handle_friend_declaration(node, src);
                 result += &friend_declaration;
+            },
+            "concept_definition" => {
+                let concept_definition = handle_concept_definition(node, src);
+                result += &concept_definition;
+            },
+            "requires_clause" => {
+                let requires_clause = handle_requires_clause(node, src);
+                result += format!("{} ", requires_clause).as_str();
             },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
@@ -1625,6 +1714,9 @@ fn handle_lambda_capture_specifier(root: Node, src: &str) -> String {
             "parameter_pack_expansion" => {
                 result += handle_parameter_pack_expansion(node, src).as_str();
             },
+            "lambda_capture_initializer" => {
+                result += handle_lambda_capture_initializer(node, src).as_str();
+            },
             "this" => result += "this",
             "&" => result += "&",
             "*" => result += "*",
@@ -1725,22 +1817,38 @@ fn handle_new_expression(root: Node, src: &str) -> String {
             "::" => result += "::",
             "new" => result += "new ",
             "identifier" => {
+                if result.ends_with(')') {
+                    result.push(' ');
+                }
                 let identifier = ast::handle_identifier(&CTX, node, src);
                 result += &identifier;
             },
             "qualified_identifier" => {
+                if result.ends_with(')') {
+                    result.push(' ');
+                }
                 let qualified_identifier = handle_qualified_identifier(node, src);
                 result += &qualified_identifier;
             },
             "template_type" => {
+                if result.ends_with(')') {
+                    result.push(' ');
+                }
                 let template_type = handle_template_type(node, src);
                 result += &template_type;
             },
             "primitive_type" => {
+                if result.ends_with(')') {
+                    result.push(' ');
+                }
                 let primitive_type = ast::handle_primitive_type(node, src);
                 result += &primitive_type;
             },
-            "placement_argument_list" | "argument_list" => {
+            "placement_argument_list" => {
+                let argument_list = ast::handle_argument_list(&CTX, node, src);
+                result += format!("{} ", argument_list).as_str();
+            },
+            "argument_list" => {
                 let argument_list = ast::handle_argument_list(&CTX, node, src);
                 result += &argument_list;
             },
@@ -2044,6 +2152,18 @@ fn handle_decltype(root: Node, src: &str) -> String {
                 let sizeof_expression = ast::handle_sizeof_expression(&CTX, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &ast::handle_alignof_expression(&CTX, node, src);
+            },
+            "fold_expression" => {
+                result += &handle_fold_expression(node, src);
+            },
+            "user_defined_literal" => {
+                result += handle_user_defined_literal(node, src);
+            },
+            "requires_expression" => {
+                result += &handle_requires_expression(node, src);
+            },
             "identifier" => result += ast::handle_identifier(&CTX, node, src),
             "qualified_identifier" => result += handle_qualified_identifier(node, src).as_str(),
             "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
@@ -2214,6 +2334,10 @@ fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
             "field_expression" => parts.push(Cow::from(ast::handle_field_expression(&CTX, node, src))),
             "subscript_expression" => parts.push(Cow::from(ast::handle_subscript_expression(&CTX, node, src))),
             "sizeof_expression" => parts.push(Cow::from(ast::handle_sizeof_expression(&CTX, node, src))),
+            "alignof_expression" => parts.push(Cow::from(ast::handle_alignof_expression(&CTX, node, src))),
+            "fold_expression" => parts.push(Cow::from(handle_fold_expression(node, src))),
+            "user_defined_literal" => parts.push(Cow::Borrowed(handle_user_defined_literal(node, src))),
+            "requires_expression" => parts.push(Cow::from(handle_requires_expression(node, src))),
             "parenthesized_expression" => parts.push(Cow::from(ast::handle_parenthesized_expression(&CTX, node, src))),
             "null" => parts.push(Cow::from(handle_null(node, src).to_string())),
             "this" => parts.push(Cow::Borrowed("this")),
@@ -2513,16 +2637,11 @@ fn handle_dependent_type(root: Node, src: &str) -> String {
 }
 
 fn handle_pure_virtual_clause(root: Node, src: &str) -> String {
-    let mut result = String::new();
-    for node in root.children(&mut root.walk()) {
-        match node.grammar_name() {
-            "=" => result += " = ",
-            "0" | "number_literal" => result += "0",
-            ";" => result += ";",
-            _ => println!("You shouldn't be here (cpp pure_virtual_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
-        }
+    if root.utf8_text(src.as_bytes()).unwrap_or("").trim_end().ends_with(';') {
+        " = 0;".to_string()
+    } else {
+        " = 0".to_string()
     }
-    return result;
 }
 
 fn handle_dependent_name(root: Node, src: &str) -> String {
@@ -2539,6 +2658,154 @@ fn handle_dependent_name(root: Node, src: &str) -> String {
             "operator_name" => result += handle_operator_name(node, src).as_str(),
             "template_argument_list" => result += handle_template_argument_list(node, src).as_str(),
             _ => println!("You shouldn't be here (cpp dependent_name): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+        }
+    }
+    result
+}
+
+fn handle_user_defined_literal<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("")
+}
+
+fn handle_ref_qualifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+fn handle_fold_expression(root: Node, src: &str) -> String {
+    let mut inner = Vec::<String>::new();
+    for node in root.children(&mut root.walk()) {
+        let g = node.grammar_name();
+        match g {
+            "(" | ")" => {},
+            "..." => inner.push("...".to_string()),
+            "," => {
+                if let Some(last) = inner.last_mut() {
+                    last.push(',');
+                } else {
+                    inner.push(",".to_string());
+                }
+            },
+            ".*" | "->*" => inner.push(g.to_string()),
+            "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "=" | "<" | ">" | "<<" | ">>"
+            | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<=" | ">>="
+            | "==" | "!=" | "<=" | ">=" | "&&" | "||" => {
+                inner.push(g.to_string());
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                inner.push(comment);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    inner.push(expr);
+                } else {
+                    println!(
+                        "You shouldn't be here (cpp fold_expression): {}: {}\n",
+                        g,
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                }
+            },
+        }
+    }
+    let mut joined = inner.join(" ");
+    joined = joined.replace(" .* ", ".*").replace(" ->* ", "->*");
+    format!("({})", joined)
+}
+
+fn handle_concept_definition(root: Node, src: &str) -> String {
+    let mut parts = Vec::<String>::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "concept" => parts.push("concept".to_string()),
+            "identifier" => parts.push(ast::handle_identifier(&CTX, node, src).to_string()),
+            "=" => parts.push("=".to_string()),
+            ";" => {},
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    parts.push(node.utf8_text(src.as_bytes()).unwrap_or("").trim().to_string());
+                }
+            },
+        }
+    }
+    format!("{};", parts.join(" "))
+}
+
+fn handle_requires_clause(root: Node, src: &str) -> String {
+    let mut parts = Vec::<String>::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "requires" => parts.push("requires".to_string()),
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    parts.push(node.utf8_text(src.as_bytes()).unwrap_or("").trim().to_string());
+                }
+            },
+        }
+    }
+    parts.join(" ")
+}
+
+fn handle_requires_expression(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "requires" => result += "requires",
+            "parameter_list" => {
+                let pl = ast::handle_parameter_list(&CTX, node, src);
+                if pl != "()" {
+                    result += " ";
+                    result += &pl;
+                } else {
+                    result += "()";
+                }
+            },
+            "requirement_seq" => {
+                let raw = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                if !raw.contains('\n') {
+                    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                    result += " ";
+                    result += &collapsed;
+                } else {
+                    result += " ";
+                    result += raw;
+                }
+            },
+            _ => {
+                result += " ";
+                result += node.utf8_text(src.as_bytes()).unwrap_or("").trim();
+            },
+        }
+    }
+    result
+}
+
+fn handle_lambda_capture_initializer(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "&" => result += "&",
+            "..." => result += "...",
+            "identifier" => result += ast::handle_identifier(&CTX, node, src),
+            "=" => result += " = ",
+            "initializer_list" => {
+                result += ast::handle_initializer_list(&CTX, node, src).as_str();
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    println!(
+                        "You shouldn't be here (cpp lambda_capture_initializer): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                }
+            },
         }
     }
     result

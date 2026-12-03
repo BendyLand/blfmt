@@ -21,6 +21,7 @@ impl ast::AstLang for CAst {
     fn dispatch_node<'a>(&self, node: Node, src: &'a str) -> Option<Cow<'a, str>> {
         match node.grammar_name() {
             "macro_type_specifier" => Some(Cow::Owned(handle_macro_type_specifier(node, src))),
+            "generic_expression" => Some(Cow::Owned(handle_generic_expression(node, src))),
             _ => None,
         }
     }
@@ -250,4 +251,41 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
         }
     }
     return result;
+}
+
+fn handle_generic_expression(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "_Generic" => result += "_Generic",
+            "(" => result += "(",
+            ")" => result += ")",
+            "," => result += ", ",
+            ":" => result += ": ",
+            "default" => result += "default",
+            "type_descriptor" => {
+                let td = ast::handle_type_descriptor(&CTX, node, src);
+                result += utils::remove_pointer_spaces(&td).as_str();
+            },
+            "generic_association" => {
+                result += handle_generic_expression(node, src).as_str();
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    println!(
+                        "You shouldn't be here (c generic_expression): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                }
+            },
+        }
+    }
+    result
 }

@@ -124,6 +124,7 @@ pub fn is_valid_ref_sibling<L: AstLang>(_ctx: &L, node: Node, src: &str) -> bool
             | "else"
             | "case"
             | "default"
+            | "case_statement"
             | "labeled_statement"
     ) || (L::IS_CPP && g == "access_specifier")
         || g.starts_with("preproc_")
@@ -530,6 +531,8 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
                     | "enum_specifier"
                     | "sized_type_specifier"
                     | "macro_type_specifier"
+                    | "alignas_qualifier"
+                    | "alignas_specifier"
             ) || node.kind() == "type_identifier"
         };
 
@@ -612,6 +615,8 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "delete_method_clause" => Some(Cow::from(lang_node(ctx, node, src))),
             "pure_virtual_clause" => Some(Cow::from(lang_node(ctx, node, src))),
             "attribute_specifier" | "attribute_declaration" => Some(Cow::from(handle_attribute(node, src).to_string())),
+            "alignas_qualifier" | "alignas_specifier" => Some(Cow::from(handle_alignas_qualifier(ctx, node, src))),
+            "requires_clause" if L::IS_CPP => Some(Cow::from(lang_node(ctx, node, src))),
             "call_expression" => Some(Cow::from(handle_call_expression(ctx, node, src))),
             "binary_expression" => Some(Cow::from(handle_binary_expression(ctx, node, src))),
             "unary_expression" => Some(Cow::from(handle_unary_expression(ctx, node, src))),
@@ -625,6 +630,10 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "update_expression" => Some(Cow::from(handle_update_expression(node, src))),
             "new_expression" => Some(Cow::from(lang_node(ctx, node, src))),
             "sizeof_expression" => Some(Cow::from(handle_sizeof_expression(ctx, node, src))),
+            "alignof_expression" => Some(Cow::from(handle_alignof_expression(ctx, node, src))),
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                Some(Cow::from(lang_node(ctx, node, src)))
+            },
             "initializer_list" => Some(Cow::from(handle_initializer_list(ctx, node, src))),
             "compound_literal_expression" => Some(Cow::from(handle_compound_literal_expression(ctx, node, src))),
             "lambda_expression" => Some(Cow::from(lang_node(ctx, node, src))),
@@ -642,6 +651,8 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "virtual" => Some(Cow::Borrowed("virtual")),
             "inline" => Some(Cow::Borrowed("inline")),
             "constexpr" => Some(Cow::Borrowed("constexpr")),
+            "consteval" => Some(Cow::Borrowed("consteval")),
+            "constinit" => Some(Cow::Borrowed("constinit")),
             "friend" => Some(Cow::Borrowed("friend")),
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
@@ -863,6 +874,15 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                 let attribute = handle_attribute(node, src);
                 result += format!("{} ", attribute).as_str();
             },
+            "alignas_qualifier" | "alignas_specifier" => {
+                let alignas = handle_alignas_qualifier(ctx, node, src);
+                result += format!("{} ", alignas).as_str();
+            },
+            "requires_clause" if L::IS_CPP => {
+                let requires_clause = lang_node(ctx, node, src);
+                result = result.trim_end().to_string();
+                result += format!(" {}\n", requires_clause).as_str();
+            },
             "dependent_type" => {
                 let dependent_type = lang_node(ctx, node, src);
                 result += format!("{} ", dependent_type).as_str();
@@ -870,7 +890,13 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
             "virtual" => result += "virtual ",
             "inline" => result += "inline ",
             "constexpr" => result += "constexpr ",
+            "consteval" => result += "consteval ",
+            "constinit" => result += "constinit ",
             "friend" => result += "friend ",
+            ";" => {
+                result = result.trim_end().to_string();
+                result += ";\n";
+            },
             _ => println!("You shouldn't be here (cpp function_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
@@ -944,6 +970,15 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             },
             "comma_expression" => {
                 result = handle_comma_expression(ctx, node, src);
+            },
+            "sizeof_expression" => {
+                result = handle_sizeof_expression(ctx, node, src);
+            },
+            "alignof_expression" => {
+                result = handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result = lang_node(ctx, node, src);
             },
             "ERROR" => {
                 if L::IS_CPP {
@@ -1091,6 +1126,12 @@ pub fn handle_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: &str) 
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
             },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "new_expression" => {
                 let new_expression = lang_node(ctx, node, src);
                 parts.push(Cow::from(new_expression));
@@ -1208,6 +1249,12 @@ pub fn handle_inner_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: 
             "sizeof_expression" => {
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
+            },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
@@ -2225,6 +2272,12 @@ pub fn handle_argument_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
+            },
             "update_expression" => {
                 let update_expression = handle_update_expression(node, src);
                 result += &update_expression;
@@ -2414,6 +2467,12 @@ pub fn handle_return_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
             },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "update_expression" => {
                 let update_expression = handle_update_expression(node, src);
                 parts.push(Cow::from(update_expression));
@@ -2507,6 +2566,16 @@ pub fn handle_function_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                 result += " ";
             }
             result += &lang_node(ctx, node, src);
+        } else if L::IS_CPP && node.grammar_name() == "noexcept" {
+            if !result.is_empty() && !result.ends_with(' ') {
+                result += " ";
+            }
+            result += &handle_noexcept(ctx, node, src);
+        } else if L::IS_CPP && (node.grammar_name() == "ref_qualifier" || node.grammar_name() == "requires_clause") {
+            if !result.is_empty() && !result.ends_with(' ') {
+                result += " ";
+            }
+            result += &lang_node(ctx, node, src);
         } else if node.child_count() == 0 {
             if !result.is_empty() && !result.ends_with(' ') && node.grammar_name() == "identifier" {
                 result += " ";
@@ -2545,7 +2614,7 @@ pub fn handle_function_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                     },
                     "comment" => {
                         let comment = handle_comment(ctx, subnode, src);
-                        temp += format!("{} ", comment).as_str();
+                        utils::append_param_comment(&mut temp, &comment, subnode.start_byte(), subnode.end_byte(), src);
                     },
                     "ERROR" => {
                         let error = handle_error(ctx, subnode, src);
@@ -2727,6 +2796,12 @@ pub fn handle_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
             },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "subscript_expression" => {
                 let subscript_expression = handle_subscript_expression(ctx, node, src);
                 parts.push(Cow::from(subscript_expression));
@@ -2889,6 +2964,12 @@ pub fn handle_inner_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
             },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "number_literal" => {
                 let number_literal = handle_number_literal(node, src);
                 parts.push(Cow::from(number_literal));
@@ -3024,6 +3105,10 @@ pub fn handle_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node, src: &st
                 let pointer_expression = handle_pointer_expression(ctx, node, src);
                 result += &pointer_expression;
             },
+            "pointer_type_declarator" if L::IS_CPP => {
+                let ptd = lang_node(ctx, node, src);
+                result += ptd.replacen("* ", "*", 1).as_str();
+            },
             "(" => result += "(",
             ")" => result += ")",
             _ => println!("You shouldn't be here (cpp parenthesized_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -3084,9 +3169,19 @@ pub fn handle_parenthesized_expression<L: AstLang>(ctx: &L, root: Node, src: &st
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
+            },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
                 result += &parenthesized_expression;
+            },
+            "compound_statement" => {
+                let compound_statement = handle_inner_compound_statement(ctx, node, src);
+                result += &compound_statement;
             },
             "comma_expression" => {
                 let comma_expression = handle_comma_expression(ctx, node, src);
@@ -3345,6 +3440,13 @@ pub fn handle_parameter_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) 
                 let dependent_type = lang_node(ctx, node, src);
                 parts.push(Cow::from(dependent_type));
             },
+            "alignas_qualifier" | "alignas_specifier" => {
+                parts.push(Cow::from(handle_alignas_qualifier(ctx, node, src)));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
                 parts.push(Cow::from(error));
@@ -3503,6 +3605,8 @@ pub fn handle_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "->" => result += "->",
             "." => result += ".",
+            ".*" => result += ".*",
+            "->*" => result += "->*",
             _ => println!("You shouldn't be here (cpp field_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
@@ -3657,6 +3761,12 @@ pub fn handle_cast_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
+            },
             "conditional_expression" => {
                 let conditional_expression = handle_conditional_expression(ctx, node, src);
                 result += &conditional_expression;
@@ -3746,6 +3856,12 @@ pub fn handle_init_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "sizeof_expression" => {
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
+            },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
             },
             "offsetof_expression" => {
                 let offsetof_expression = handle_offsetof_expression(ctx, node, src);
@@ -4003,6 +4119,12 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
+            },
             "compound_literal_expression" => {
                 let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
                 if L::IS_CPP && result.rsplit('\n').next().unwrap_or("").trim_start().starts_with('#') {
@@ -4238,6 +4360,12 @@ pub fn handle_conditional_expression<L: AstLang>(ctx: &L, root: Node, src: &str)
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
             },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "conditional_expression" => {
                 let conditional_expression = handle_conditional_expression(ctx, node, src);
                 parts.push(Cow::from(conditional_expression));
@@ -4381,6 +4509,12 @@ pub fn handle_unary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
             },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
+            },
             "char_literal" => {
                 let char_literal = handle_char_literal(node, src);
                 result += &char_literal;
@@ -4447,6 +4581,12 @@ pub fn handle_array_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "sizeof_expression" => {
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 parts.push(Cow::from(sizeof_expression));
+            },
+            "alignof_expression" => {
+                parts.push(Cow::from(handle_alignof_expression(ctx, node, src)));
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
@@ -4872,6 +5012,10 @@ pub fn handle_struct_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = handle_attribute(node, src);
                 result += format!(" {}", attribute).as_str();
+            },
+            "alignas_qualifier" | "alignas_specifier" => {
+                let alignas = handle_alignas_qualifier(ctx, node, src);
+                result += format!(" {}", alignas).as_str();
             },
             "field_declaration_list" => {
                 let field_declaration_list = handle_field_declaration_list(ctx, node, src);
@@ -5327,6 +5471,14 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += format!("{} ", sizeof_expression).as_str();
             },
+            "alignof_expression" => {
+                let alignof_expression = handle_alignof_expression(ctx, node, src);
+                result += format!("{} ", alignof_expression).as_str();
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                let expr = lang_node(ctx, node, src);
+                result += format!("{} ", expr).as_str();
+            },
             "subscript_expression" => {
                 let subscript_expression = handle_subscript_expression(ctx, node, src);
                 result += format!("{} ", subscript_expression).as_str();
@@ -5368,6 +5520,14 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let attribute = handle_attribute(node, src);
                 result += format!("{} ", attribute).as_str();
             },
+            "alignas_qualifier" | "alignas_specifier" => {
+                let alignas = handle_alignas_qualifier(ctx, node, src);
+                result += format!("{} ", alignas).as_str();
+            },
+            "requires_clause" if L::IS_CPP => {
+                let requires_clause = lang_node(ctx, node, src);
+                result += format!("{} ", requires_clause).as_str();
+            },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
@@ -5379,6 +5539,8 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             "virtual" => result += "virtual ",
             "inline" => result += "inline ",
             "constexpr" => result += "constexpr ",
+            "consteval" => result += "consteval ",
+            "constinit" => result += "constinit ",
             "true" => result += "true",
             "false" => result += "false",
             "null" => result += ctx.handle_null(node, src),
@@ -5436,6 +5598,12 @@ pub fn handle_abstract_array_declarator<L: AstLang>(ctx: &L, root: Node, src: &s
             "sizeof_expression" => {
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
                 result += &sizeof_expression;
+            },
+            "alignof_expression" => {
+                result += &handle_alignof_expression(ctx, node, src);
+            },
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += &lang_node(ctx, node, src);
             },
             "cast_expression" => {
                 let cast_expression = handle_cast_expression(ctx, node, src);
@@ -5560,6 +5728,14 @@ pub fn handle_union_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let qualified_identifier = lang_node(ctx, node, src);
                 result += format!(" {}", qualified_identifier).as_str();
             },
+            "attribute_specifier" | "attribute_declaration" => {
+                let attribute = handle_attribute(node, src);
+                result += format!(" {}", attribute).as_str();
+            },
+            "alignas_qualifier" | "alignas_specifier" => {
+                let alignas = handle_alignas_qualifier(ctx, node, src);
+                result += format!(" {}", alignas).as_str();
+            },
             "field_declaration_list" => {
                 let field_declaration_list = handle_field_declaration_list(ctx, node, src);
                 if result.contains("\n") {
@@ -5675,6 +5851,10 @@ pub fn handle_enumerator<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
             "cast_expression" => parts.push(Cow::from(handle_cast_expression(ctx, node, src))),
             "call_expression" => parts.push(Cow::from(handle_call_expression(ctx, node, src))),
             "sizeof_expression" => parts.push(Cow::from(handle_sizeof_expression(ctx, node, src))),
+            "alignof_expression" => parts.push(Cow::from(handle_alignof_expression(ctx, node, src))),
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                parts.push(Cow::from(lang_node(ctx, node, src)));
+            },
             "conditional_expression" => parts.push(Cow::from(handle_conditional_expression(ctx, node, src))),
             "qualified_identifier" => parts.push(Cow::from(lang_node(ctx, node, src))),
             _ => parts.push(Cow::from(node.utf8_text(src.as_bytes()).unwrap_or("").to_string())),
@@ -6621,7 +6801,7 @@ pub fn handle_parameter_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
-                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                utils::append_param_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => println!("You shouldn't be here (cpp parameter_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -6651,6 +6831,10 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "conditional_expression" => result += handle_conditional_expression(ctx, node, src).as_str(),
             "parenthesized_expression" => result += handle_parenthesized_expression(ctx, node, src).as_str(),
             "sizeof_expression" => result += handle_sizeof_expression(ctx, node, src).as_str(),
+            "alignof_expression" => result += handle_alignof_expression(ctx, node, src).as_str(),
+            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+                result += lang_node(ctx, node, src).as_str();
+            },
             "initializer_list" => result += handle_initializer_list(ctx, node, src).as_str(),
             "compound_literal_expression" => result += handle_compound_literal_expression(ctx, node, src).as_str(),
             "raw_string_literal" => result += handle_raw_string_literal(node, src),
@@ -6822,9 +7006,13 @@ pub fn handle_abstract_function_declarator<L: AstLang>(ctx: &L, root: Node, src:
                 let abstract_parenthesized_declarator = handle_abstract_parenthesized_declarator(ctx, node, src);
                 parts.push(Cow::from(abstract_parenthesized_declarator));
             },
-            "noexcept" => parts.push(Cow::Borrowed("noexcept")),
+            "noexcept" => parts.push(Cow::Owned(handle_noexcept(ctx, node, src))),
+            "ref_qualifier" | "requires_clause" if L::IS_CPP => {
+                parts.push(Cow::Owned(lang_node(ctx, node, src)));
+            },
             "mutable" => parts.push(Cow::Borrowed("mutable")),
             "constexpr" => parts.push(Cow::Borrowed("constexpr")),
+            "consteval" => parts.push(Cow::Borrowed("consteval")),
             "attribute_specifier" | "attribute_declaration" | "ms_call_modifier" => {
                 parts.push(Cow::Borrowed(node.utf8_text(src.as_bytes()).unwrap_or("").trim()));
             },
@@ -6865,6 +7053,14 @@ pub fn handle_abstract_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node,
             "abstract_array_declarator" if !L::IS_CPP => {
                 let abstract_array_declarator = handle_abstract_array_declarator(ctx, node, src);
                 result += &abstract_array_declarator;
+            },
+            "qualified_identifier" if L::IS_CPP => {
+                let qi = lang_node(ctx, node, src);
+                result += &qi;
+            },
+            "pointer_type_declarator" if L::IS_CPP => {
+                let ptd = lang_node(ctx, node, src);
+                result += ptd.replacen("* ", "*", 1).as_str();
             },
             "(" => result += "(",
             ")" => result += ")",
@@ -7292,4 +7488,132 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
     } else {
         format!("{} {}", attr_str, stmt)
     }
+}
+
+pub fn try_handle_common_expr<L: AstLang>(ctx: &L, node: Node, src: &str) -> Option<String> {
+    match node.grammar_name() {
+        "identifier" | "field_identifier" | "type_identifier" => {
+            Some(handle_identifier(ctx, node, src).to_string())
+        },
+        "number_literal" => Some(handle_number_literal(node, src).to_string()),
+        "char_literal" => Some(handle_char_literal(node, src).to_string()),
+        "string_literal" => Some(handle_string_literal(ctx, node, src)),
+        "concatenated_string" => Some(handle_concatenated_string(ctx, node, src)),
+        "raw_string_literal" => Some(handle_raw_string_literal(node, src).to_string()),
+        "true" => Some("true".to_string()),
+        "false" => Some("false".to_string()),
+        "this" => Some("this".to_string()),
+        "null" => Some(ctx.handle_null(node, src).to_string()),
+        "binary_expression" => Some(handle_binary_expression(ctx, node, src)),
+        "unary_expression" => Some(handle_unary_expression(ctx, node, src)),
+        "update_expression" => Some(handle_update_expression(node, src)),
+        "call_expression" => Some(handle_call_expression(ctx, node, src)),
+        "field_expression" => Some(handle_field_expression(ctx, node, src)),
+        "subscript_expression" => Some(handle_subscript_expression(ctx, node, src)),
+        "pointer_expression" => Some(handle_pointer_expression(ctx, node, src)),
+        "parenthesized_expression" => Some(handle_parenthesized_expression(ctx, node, src)),
+        "cast_expression" => Some(handle_cast_expression(ctx, node, src)),
+        "conditional_expression" => Some(handle_conditional_expression(ctx, node, src)),
+        "assignment_expression" => Some(handle_assignment_expression(ctx, node, src)),
+        "comma_expression" => Some(handle_comma_expression(ctx, node, src)),
+        "sizeof_expression" => Some(handle_sizeof_expression(ctx, node, src)),
+        "alignof_expression" => Some(handle_alignof_expression(ctx, node, src)),
+        "offsetof_expression" => Some(handle_offsetof_expression(ctx, node, src)),
+        "compound_literal_expression" => Some(handle_compound_literal_expression(ctx, node, src)),
+        "initializer_list" => Some(handle_initializer_list(ctx, node, src)),
+        "preproc_defined" => Some(handle_preproc_defined(ctx, node, src)),
+        "qualified_identifier"
+        | "template_type"
+        | "template_function"
+        | "template_method"
+        | "new_expression"
+        | "delete_expression"
+        | "lambda_expression"
+        | "fold_expression"
+        | "user_defined_literal"
+        | "requires_expression"
+        | "parameter_pack_expansion"
+        | "generic_expression"
+        | "decltype" => ctx.dispatch_node(node, src).map(|c| c.into_owned()),
+        "ERROR" => Some(handle_error(ctx, node, src)),
+        _ => None,
+    }
+}
+
+pub fn handle_alignof_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        let g = node.grammar_name();
+        match g {
+            "alignof" | "_Alignof" | "__alignof__" | "__alignof" => result += g,
+            "(" => result += "(",
+            ")" => result += ")",
+            "type_descriptor" => {
+                let td = handle_type_descriptor(ctx, node, src);
+                result += utils::remove_pointer_spaces(&td).as_str();
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    result += node.utf8_text(src.as_bytes()).unwrap_or("");
+                }
+            },
+        }
+    }
+    result
+}
+
+pub fn handle_alignas_qualifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        let g = node.grammar_name();
+        match g {
+            "alignas" | "_Alignas" => result += g,
+            "(" => result += "(",
+            ")" => result += ")",
+            "..." => result += "...",
+            "type_descriptor" => {
+                let td = handle_type_descriptor(ctx, node, src);
+                result += utils::remove_pointer_spaces(&td).as_str();
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    result += node.utf8_text(src.as_bytes()).unwrap_or("");
+                }
+            },
+        }
+    }
+    result
+}
+
+pub fn handle_noexcept<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    if root.child_count() == 0 {
+        return "noexcept".to_string();
+    }
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        let g = node.grammar_name();
+        match g {
+            "noexcept" => {
+                if node.child_count() == 0 {
+                    result += "noexcept";
+                } else {
+                    result += &handle_noexcept(ctx, node, src);
+                }
+            },
+            "(" => result += "(",
+            ")" => result += ")",
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    result += node.utf8_text(src.as_bytes()).unwrap_or("");
+                }
+            },
+        }
+    }
+    result
 }
