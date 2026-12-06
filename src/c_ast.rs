@@ -208,7 +208,15 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                     result += "\n";
                 }
                 let macro_type_specifier = handle_macro_type_specifier(child, src);
-                let _ = write!(result, "{}\n\n", macro_type_specifier);
+                let has_semi = child
+                    .next_sibling()
+                    .map(|s| s.grammar_name() == ";" && !s.is_missing())
+                    .unwrap_or(false);
+                if has_semi {
+                    let _ = write!(result, "{};\n\n", macro_type_specifier);
+                } else {
+                    let _ = write!(result, "{}\n\n", macro_type_specifier);
+                }
                 last_group_kind = "macro_type_specifier";
             },
             "for_statement" => {
@@ -235,6 +243,11 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 let attributed_statement = ast::handle_attributed_statement(&CTX, child, src);
                 let _ = write!(result, "{}\n", attributed_statement);
                 last_group_kind = "attributed_statement";
+            },
+            "goto_statement" => {
+                let goto_statement = ast::handle_goto_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", goto_statement);
+                last_group_kind = "goto_statement";
             },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
@@ -271,14 +284,20 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
             "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
             "ERROR" => {
                 let raw_err = ast::handle_error(&CTX, node, src);
-                let normalized = raw_err.split_whitespace().collect::<Vec<_>>().join(" ");
-                let spaced = utils::ensure_space_after_char(&normalized, ',');
-                result += &spaced;
-                if spaced.ends_with(',') {
-                    result += " ";
+                let spaced = utils::normalize_inline_error_chunk(&raw_err);
+                utils::append_error_token(&mut result, &spaced, node.end_byte(), src);
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    println!("You shouldn't be here (c macro_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 }
             },
-            _ => println!("You shouldn't be here (c macro_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
     return result;

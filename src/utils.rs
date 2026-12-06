@@ -344,6 +344,153 @@ pub fn append_error_token(result: &mut String, error: &str, end_byte: usize, src
     }
 }
 
+pub fn normalize_inline_error_chunk(error: &str) -> String {
+    let mut collapsed = String::with_capacity(error.len());
+    for word in error.split_whitespace() {
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(word);
+    }
+    let spaced = ensure_space_after_char_owned(collapsed, ',');
+    if spaced.contains(" ,") {
+        remove_whitespace_before_commas(&spaced)
+    } else {
+        spaced
+    }
+}
+
+pub fn tighten_error_member_access(mut s: String) -> String {
+    if s.contains("->") && (s.contains(" ->") || s.contains("-> ")) {
+        s = s.replace(" -> ", "->").replace(" ->", "->").replace("-> ", "->");
+    }
+    s
+}
+
+pub fn has_embedded_preproc_directive(raw: &str) -> bool {
+    if !raw.contains('#') || !raw.contains('\n') {
+        return false;
+    }
+    raw.lines().any(|l| l.trim_start().starts_with('#'))
+}
+
+pub fn format_preproc_initializer_list(raw: &str) -> String {
+    let mut out = Vec::<String>::new();
+    let mut depth: usize = 0;
+    let mut in_block_comment = false;
+    let mut in_macro_cont = false;
+    let src_lines: Vec<&str> = raw.lines().collect();
+
+    for (idx, &line) in src_lines.iter().enumerate() {
+        if in_macro_cont {
+            out.push(line.to_string());
+            in_macro_cont = line.trim_end().ends_with('\\');
+            continue;
+        }
+        if in_block_comment {
+            out.push(line.to_string());
+            if line.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            out.push(trimmed.to_string());
+            in_macro_cont = trimmed.ends_with('\\');
+            continue;
+        }
+        if trimmed.starts_with("/*") && !trimmed.contains("*/") {
+            in_block_comment = true;
+            out.push(format!("{}{}", "\t".repeat(depth), trimmed));
+            continue;
+        }
+        if idx == 0 && trimmed.starts_with('{') && trimmed.len() > 1 && !trimmed.ends_with('}') {
+            out.push("{".to_string());
+            depth += 1;
+            let rest = trimmed[1..].trim();
+            if !rest.is_empty() {
+                let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(rest.to_string()), ',');
+                out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
+                let (opens, closes) = count_unquoted_braces(rest);
+                depth = (depth + opens).saturating_sub(closes);
+            }
+            continue;
+        }
+        let mut cur = trimmed;
+        if idx + 1 == src_lines.len() && cur.ends_with('}') && cur.len() > 1 && !cur.starts_with('{') {
+            let before = cur[..cur.len() - 1].trim();
+            if !before.is_empty() {
+                let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(before.to_string()), ',');
+                out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
+                let (opens, closes) = count_unquoted_braces(before);
+                depth = (depth + opens).saturating_sub(closes);
+            }
+            depth = depth.saturating_sub(1);
+            out.push(format!("{}}}", "\t".repeat(depth)));
+            continue;
+        }
+        let leading_closes = cur.bytes().take_while(|&b| b == b'}').count();
+        depth = depth.saturating_sub(leading_closes);
+        let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(cur.to_string()), ',');
+        out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
+        let (opens, closes) = count_unquoted_braces(&cur[leading_closes..]);
+        depth = (depth + opens).saturating_sub(closes);
+    }
+    out.join("\n")
+}
+
+fn count_unquoted_braces(s: &str) -> (usize, usize) {
+    let bytes = s.as_bytes();
+    let mut opens = 0usize;
+    let mut closes = 0usize;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+        } else if in_chr {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_chr = false;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        } else if b == b'"' {
+            in_str = true;
+        } else if b == b'\'' {
+            in_chr = true;
+        } else if b == b'{' {
+            opens += 1;
+        } else if b == b'}' {
+            closes += 1;
+        }
+        i += 1;
+    }
+    (opens, closes)
+}
+
 pub fn append_expr_comment(
     result: &mut String,
     comment: &str,
@@ -4224,10 +4371,16 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                 in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
                 continue;
             }
+            let is_switch_kw = |s: &str| {
+                s == "switch"
+                    || s.starts_with("switch ")
+                    || s.starts_with("switch(")
+                    || s.starts_with("switch\t")
+            };
             if allman && i + 1 < lines.len() {
                 let check = line.trim();
                 let check2 = lines[i + 1].trim();
-                if check.starts_with("switch") && (!check2.ends_with('{') && !check.ends_with(';')) {
+                if is_switch_kw(check) && (!check2.ends_with('{') && !check.ends_with(';')) {
                     temp.push_str(line.trim_end());
                     temp.push(' ');
                     end = false;
@@ -4235,7 +4388,7 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                 }
             } else {
                 let check = line.trim();
-                if check.starts_with("switch") && (!check.ends_with('{') && !check.ends_with(';')) {
+                if is_switch_kw(check) && (!check.ends_with('{') && !check.ends_with(';')) {
                     temp.push_str(line.trim_end());
                     temp.push(' ');
                     end = false;

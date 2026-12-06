@@ -531,6 +531,11 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 let _ = write!(result, "{}\n", attributed_statement);
                 last_group_kind = "attributed_statement";
             },
+            "goto_statement" => {
+                let goto_statement = ast::handle_goto_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", goto_statement);
+                last_group_kind = "goto_statement";
+            },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
                 let _ = write!(result, "{}\n\n", preproc_else);
