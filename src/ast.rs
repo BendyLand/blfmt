@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt::Write;
 use tree_sitter::{Node, Tree};
 use crate::utils;
 
@@ -20,10 +21,8 @@ pub trait AstLang {
 }
 
 #[inline]
-fn lang_node<L: AstLang>(ctx: &L, node: Node, src: &str) -> String {
-    ctx.dispatch_node(node, src)
-        .map(|c| c.into_owned())
-        .unwrap_or_default()
+fn lang_node<'a, L: AstLang>(ctx: &L, node: Node, src: &'a str) -> Cow<'a, str> {
+    ctx.dispatch_node(node, src).unwrap_or(Cow::Borrowed(""))
 }
 
 pub fn node_has_missing_semicolon(root: Node) -> bool {
@@ -88,8 +87,13 @@ pub fn handle_gnu_asm_expression<'a>(root: Node, src: &'a str) -> &'a str {
     root.utf8_text(src.as_bytes()).unwrap_or("")
 }
 
-pub fn handle_update_expression(root: Node, src: &str) -> String {
-    utils::remove_all_spaces(&root.utf8_text(src.as_bytes()).unwrap_or(""))
+pub fn handle_update_expression<'a>(root: Node, src: &'a str) -> Cow<'a, str> {
+    let raw = root.utf8_text(src.as_bytes()).unwrap_or("");
+    if !raw.contains(' ') {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(utils::remove_all_spaces(raw))
+    }
 }
 
 pub fn handle_preproc_include(root: Node, src: &str) -> String {
@@ -273,8 +277,10 @@ pub fn try_split_leading_statement_macro<L: AstLang>(ctx: &L, children: &[Node],
 }
 
 pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
-    let children: Vec<Node> = root.children(&mut root.walk()).collect();
+    let span_len = root.end_byte().saturating_sub(root.start_byte());
+    let mut result = String::with_capacity(span_len + 16);
+    let mut children = Vec::with_capacity(root.child_count());
+    children.extend(root.children(&mut root.walk()));
     let mut idx = 0usize;
     while idx < children.len() {
         let node = children[idx];
@@ -292,68 +298,68 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
         match node.grammar_name() {
             "preproc_include" => {
                 let preproc_include = handle_preproc_include(node, src);
-                result += format!("\t{}\n", preproc_include).as_str();
+                let _ = write!(result, "\t{}\n", preproc_include);
             },
             "declaration" => {
                 let mut declaration = handle_declaration(ctx, node, src);
                 declaration = utils::add_all_leading_tabs(&declaration);
-                result += format!("{}\n", declaration).as_str();
+                let _ = write!(result, "{}\n", declaration);
             },
             "function_definition" => {
                 let mut function_definition = handle_block_function_definition(ctx, node, src);
                 function_definition = utils::add_all_leading_tabs(&function_definition);
-                result += format!("{}\n", function_definition).as_str();
+                let _ = write!(result, "{}\n", function_definition);
             },
             "expression_statement" => {
                 let expression_statement = handle_expression_statement(ctx, node, src);
-                result += format!("\t{}\n", expression_statement).as_str();
+                let _ = write!(result, "\t{}\n", expression_statement);
             },
             "compound_statement" => {
                 let compound_statement = handle_inner_compound_statement(ctx, node, src);
-                result += format!("\t{}\n", compound_statement).as_str();
+                let _ = write!(result, "\t{}\n", compound_statement);
             },
             "if_statement" => {
                 let mut if_statement = handle_if_statement(ctx, node, src);
                 if_statement = utils::add_all_leading_tabs(&if_statement);
-                result += format!("{}\n", if_statement).as_str();
+                let _ = write!(result, "{}\n", if_statement);
             },
             "switch_statement" => {
                 let mut switch_statement = handle_switch_statement(ctx, node, src);
                 switch_statement = utils::remove_blank_lines(switch_statement.split("\n").collect::<Vec<&str>>());
                 switch_statement = utils::add_all_leading_tabs(&switch_statement);
-                result += format!("{}\n", switch_statement).as_str();
+                let _ = write!(result, "{}\n", switch_statement);
             },
             "case_statement" => {
                 let case_statement = handle_case_statement(ctx, node, src);
-                result += format!("\t{}\n", case_statement).as_str();
+                let _ = write!(result, "\t{}\n", case_statement);
             },
             "break_statement" => {
                 let break_statement = "break;\n".to_string();
-                result += format!("\t{}\n", break_statement).as_str();
+                let _ = write!(result, "\t{}\n", break_statement);
             },
             "continue_statement" => {
                 let continue_statement = "continue;\n".to_string();
-                result += format!("\t{}\n", continue_statement).as_str();
+                let _ = write!(result, "\t{}\n", continue_statement);
             },
             "goto_statement" => {
                 let goto_statement = handle_goto_statement(ctx, node, src);
-                result += format!("\t{}\n", goto_statement).as_str();
+                let _ = write!(result, "\t{}\n", goto_statement);
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
-                result += format!("\t{}\n", primitive_type).as_str();
+                let _ = write!(result, "\t{}\n", primitive_type);
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
-                result += format!("\t{}\n", parenthesized_expression).as_str();
+                let _ = write!(result, "\t{}\n", parenthesized_expression);
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!("\t{}\n", identifier).as_str();
+                let _ = write!(result, "\t{}\n", identifier);
             },
             "return_statement" => {
                 let return_statement = handle_return_statement(ctx, node, src);
-                result += format!("\t{}\n", return_statement).as_str();
+                let _ = write!(result, "\t{}\n", return_statement);
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
@@ -362,122 +368,117 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
                 if labeled_statement_has_case(node) {
-                    result += format!("{}\n", labeled_statement).as_str();
+                    let _ = write!(result, "{}\n", labeled_statement);
                 } else {
-                    result += format!("\t{}\n", labeled_statement).as_str();
+                    let _ = write!(result, "\t{}\n", labeled_statement);
                 }
             },
             "while_statement" => {
                 let mut while_statement = handle_while_statement(ctx, node, src);
                 while_statement = utils::add_all_leading_tabs(&while_statement);
-                result += format!("{}\n", while_statement).as_str();
+                let _ = write!(result, "{}\n", while_statement);
             },
             "for_statement" => {
                 let mut for_statement = handle_for_statement(ctx, node, src);
                 for_statement = utils::add_all_leading_tabs(&for_statement);
-                result += format!("{}\n", for_statement).as_str();
+                let _ = write!(result, "{}\n", for_statement);
             },
             "for_range_loop" => {
-                let mut for_range_loop = lang_node(ctx, node, src);
-                for_range_loop = utils::add_all_leading_tabs(&for_range_loop);
-                result += format!("{}\n", for_range_loop).as_str();
+                let for_range_loop = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", for_range_loop);
             },
             "preproc_def" => {
                 let (preproc_def, end_b) = utils::consume_define_node(node, src);
                 while idx < children.len() && children[idx].start_byte() < end_b {
                     idx += 1;
                 }
-                result += format!("{}\n", preproc_def).as_str();
+                let _ = write!(result, "{}\n", preproc_def);
             },
             "type_definition" => {
                 let type_definition = handle_type_definition(ctx, node, src);
-                result += format!("\t{}\n", type_definition).as_str();
+                let _ = write!(result, "\t{}\n", type_definition);
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);
-                result += format!("\t{}\n", struct_specifier).as_str();
+                let _ = write!(result, "\t{}\n", struct_specifier);
             },
             "init_declarator" => {
                 let init_declarator = handle_init_declarator(ctx, node, src);
-                result += format!("\t{}\n", init_declarator).as_str();
+                let _ = write!(result, "\t{}\n", init_declarator);
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                result += format!("\t{}\n", error).as_str();
+                let _ = write!(result, "\t{}\n", error);
             },
             "parameter_list" => {
                 let parameter_list = handle_parameter_list(ctx, node, src);
-                result += format!("\t{}\n", parameter_list).as_str();
+                let _ = write!(result, "\t{}\n", parameter_list);
             },
             "preproc_ifdef" => {
                 let preproc_ifdef = handle_preproc_ifdef(ctx, node, src);
-                result += format!("\t{}\n", preproc_ifdef).as_str();
+                let _ = write!(result, "\t{}\n", preproc_ifdef);
             },
             "preproc_if" => {
                 let mut preproc_if = handle_preproc_if(ctx, node, src);
                 preproc_if = utils::add_all_leading_tabs(&preproc_if);
-                result += format!("{}\n", preproc_if).as_str();
+                let _ = write!(result, "{}\n", preproc_if);
             },
             "preproc_function_def" => {
                 let (preproc_function_def, end_b) = utils::consume_define_node(node, src);
                 while idx < children.len() && children[idx].start_byte() < end_b {
                     idx += 1;
                 }
-                result += format!("{}\n", preproc_function_def).as_str();
+                let _ = write!(result, "{}\n", preproc_function_def);
             },
             "preproc_call" => {
                 let preproc_call = handle_preproc_call(ctx, node, src);
-                result += format!("\t{}\n", preproc_call).as_str();
+                let _ = write!(result, "\t{}\n", preproc_call);
             },
             "do_statement" => {
                 let mut do_statement = handle_do_statement(ctx, node, src);
                 do_statement = utils::add_all_leading_tabs(&do_statement);
-                result += format!("{}\n", do_statement).as_str();
+                let _ = write!(result, "{}\n", do_statement);
             },
             "try_statement" => {
-                let mut try_statement = lang_node(ctx, node, src);
-                try_statement = utils::add_all_leading_tabs(&try_statement);
-                result += format!("{}\n", try_statement).as_str();
+                let try_statement = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", try_statement);
             },
             "alias_declaration" => {
-                let mut alias_declaration = lang_node(ctx, node, src);
-                alias_declaration = utils::add_all_leading_tabs(&alias_declaration);
-                result += format!("{}\n", alias_declaration).as_str();
+                let alias_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", alias_declaration);
             },
             "using_declaration" => {
-                let mut using_declaration = lang_node(ctx, node, src);
-                using_declaration = utils::add_all_leading_tabs(&using_declaration);
-                result += format!("{}\n", using_declaration).as_str();
+                let using_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", using_declaration);
             },
             "static_assert_declaration" => {
-                let mut static_assert_declaration = lang_node(ctx, node, src);
-                static_assert_declaration = utils::add_all_leading_tabs(&static_assert_declaration);
-                result += format!("{}\n", static_assert_declaration).as_str();
+                let static_assert_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", static_assert_declaration);
             },
             "union_specifier" => {
                 let union_specifier = handle_union_specifier(ctx, node, src);
-                result += format!("\t{}\n", union_specifier).as_str();
+                let _ = write!(result, "\t{}\n", union_specifier);
             },
             "enum_specifier" => {
                 let enum_specifier = handle_enum_specifier(ctx, node, src);
-                result += format!("\t{}\n", enum_specifier).as_str();
+                let _ = write!(result, "\t{}\n", enum_specifier);
             },
             "class_specifier" => {
                 let class_specifier = lang_node(ctx, node, src);
-                result += format!("\t{}\n", class_specifier).as_str();
+                let _ = write!(result, "\t{}\n", class_specifier);
             },
             "throw_statement" => {
                 let throw_statement = lang_node(ctx, node, src);
-                result += format!("\t{}\n", throw_statement).as_str();
+                let _ = write!(result, "\t{}\n", throw_statement);
             },
             "attributed_statement" => {
                 let mut attributed_statement = handle_attributed_statement(ctx, node, src);
                 attributed_statement = utils::add_all_leading_tabs(&attributed_statement);
-                result += format!("{}\n", attributed_statement).as_str();
+                let _ = write!(result, "{}\n", attributed_statement);
             },
             "macro_type_specifier" if !L::IS_CPP => {
                 let macro_type_specifier = lang_node(ctx, node, src);
-                result += format!("\t{}\n", macro_type_specifier).as_str();
+                let _ = write!(result, "\t{}\n", macro_type_specifier);
             },
             "return" => {
                 dbg!(node.utf8_text(src.as_bytes()).unwrap());
@@ -497,9 +498,9 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
     return result;
 }
 
-pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+pub fn handle_declaration<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) -> String {
     let mut result: String;
-    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut parts = Vec::<Cow<'a, str>>::with_capacity(root.child_count());
     let in_for_loop = root.parent().map(|p| p.grammar_name() == "for_statement" || (L::IS_CPP && p.grammar_name() == "for_range_loop")).unwrap_or(false);
     let mut has_comma = false;
     for node in root.children(&mut root.walk()) {
@@ -508,9 +509,10 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             break;
         }
     }
-    let mut specifiers = Vec::<Cow<'_, str>>::new();
-    let mut declarators = Vec::<Cow<'_, str>>::new();
-    let mut current_decl = Vec::<Cow<'_, str>>::new();
+    let track_multi = has_comma && !in_for_loop;
+    let mut specifiers = Vec::<Cow<'a, str>>::new();
+    let mut declarators = Vec::<Cow<'a, str>>::new();
+    let mut current_decl = Vec::<Cow<'a, str>>::new();
     let mut seen_declarator = false;
 
     for node in root.children(&mut root.walk()) {
@@ -545,8 +547,8 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
         let piece = match node.grammar_name() {
             "compound_statement" => Some(Cow::from(handle_compound_statement(ctx, node, src))),
             "init_declarator" => Some(Cow::from(handle_init_declarator(ctx, node, src))),
-            "primitive_type" => Some(Cow::from(handle_primitive_type(node, src).to_string())),
-            "identifier" => Some(Cow::from(handle_identifier(ctx, node, src).to_string())),
+            "primitive_type" => Some(Cow::Borrowed(handle_primitive_type(node, src))),
+            "identifier" => Some(Cow::Borrowed(handle_identifier(ctx, node, src))),
             "function_declarator" => Some(Cow::from(handle_function_declarator(ctx, node, src))),
             "parenthesized_declarator" => {
                 let pd = handle_parenthesized_declarator(ctx, node, src);
@@ -575,7 +577,7 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             },
             "reference_declarator" => Some(Cow::from(lang_node(ctx, node, src))),
             "structured_binding_declarator" => Some(Cow::from(lang_node(ctx, node, src))),
-            "type_qualifier" => Some(Cow::from(handle_type_qualifier(ctx, node, src).to_string())),
+            "type_qualifier" => Some(Cow::Borrowed(handle_type_qualifier(ctx, node, src))),
             "ERROR" => {
                 let err = handle_error(ctx, node, src);
                 let glued_macro = err.starts_with('(')
@@ -620,7 +622,7 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "default_method_clause" => Some(Cow::from(lang_node(ctx, node, src))),
             "delete_method_clause" => Some(Cow::from(lang_node(ctx, node, src))),
             "pure_virtual_clause" => Some(Cow::from(lang_node(ctx, node, src))),
-            "attribute_specifier" | "attribute_declaration" => Some(Cow::from(handle_attribute(node, src).to_string())),
+            "attribute_specifier" | "attribute_declaration" => Some(Cow::Borrowed(handle_attribute(node, src))),
             "alignas_qualifier" | "alignas_specifier" => Some(Cow::from(handle_alignas_qualifier(ctx, node, src))),
             "requires_clause" if L::IS_CPP => Some(Cow::from(lang_node(ctx, node, src))),
             "call_expression" => Some(Cow::from(handle_call_expression(ctx, node, src))),
@@ -663,13 +665,13 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
-                if seen_declarator {
+                if track_multi && seen_declarator {
                     utils::push_expr_comment(&mut current_decl, &comment, node.start_byte(), node.end_byte(), src);
                 }
                 None
             },
             ";" => {
-                if !current_decl.is_empty() {
+                if track_multi && !current_decl.is_empty() {
                     declarators.push(Cow::from(current_decl.join(" ")));
                     current_decl.clear();
                 }
@@ -679,7 +681,7 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
                 None
             },
             "," => {
-                if !current_decl.is_empty() {
+                if track_multi && !current_decl.is_empty() {
                     declarators.push(Cow::from(current_decl.join(" ")));
                     current_decl.clear();
                 }
@@ -693,63 +695,69 @@ pub fn handle_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
         };
 
         if let Some(p) = piece {
-            if !seen_declarator && is_specifier {
-                specifiers.push(p.clone());
-            } else {
-                seen_declarator = true;
-                current_decl.push(p.clone());
+            if track_multi {
+                if !seen_declarator && is_specifier {
+                    specifiers.push(p.clone());
+                } else {
+                    seen_declarator = true;
+                    current_decl.push(p.clone());
+                }
             }
             parts.push(p);
         }
     }
 
-    let spec_str = specifiers.join(" ");
-    let all_decls_balanced = declarators.iter().all(|d| {
-        let mut p = 0i32;
-        let mut b = 0i32;
-        let mut c = 0i32;
-        for ch in d.chars() {
-            match ch {
-                '(' => p += 1,
-                ')' => p -= 1,
-                '[' => b += 1,
-                ']' => b -= 1,
-                '{' => c += 1,
-                '}' => c -= 1,
-                _ => {}
+    if track_multi && declarators.len() > 1 {
+        let spec_str = specifiers.join(" ");
+        let all_decls_balanced = !spec_str.is_empty()
+            && !spec_str.contains('{')
+            && declarators.iter().all(|d| {
+                let mut p = 0i32;
+                let mut b = 0i32;
+                let mut c = 0i32;
+                for ch in d.chars() {
+                    match ch {
+                        '(' => p += 1,
+                        ')' => p -= 1,
+                        '[' => b += 1,
+                        ']' => b -= 1,
+                        '{' => c += 1,
+                        '}' => c -= 1,
+                        _ => {}
+                    }
+                    if p < 0 || b < 0 || c < 0 {
+                        return false;
+                    }
+                }
+                p == 0 && b == 0 && c == 0
+            });
+        if all_decls_balanced {
+            let mut lines = Vec::<String>::with_capacity(declarators.len());
+            for decl in declarators {
+                let mut line = format!("{} {};", spec_str, decl);
+                line = utils::remove_unnecessary_spaces_owned(line);
+                if line.contains(" *") {
+                    line = utils::remove_pointer_spaces_owned(line);
+                }
+                if L::IS_CPP && line.contains(" &") {
+                    line = utils::remove_reference_spaces_owned(line);
+                }
+                lines.push(line);
             }
-            if p < 0 || b < 0 || c < 0 {
-                return false;
-            }
+            return lines.join("\n");
         }
-        p == 0 && b == 0 && c == 0
-    });
-    if has_comma && !in_for_loop && !spec_str.is_empty() && !spec_str.contains('{') && declarators.len() > 1 && all_decls_balanced {
-        let mut lines = Vec::<String>::new();
-        for decl in declarators {
-            let mut line = format!("{} {};", spec_str, decl);
-            line = utils::remove_unnecessary_spaces(&line);
-            if line.contains("*") {
-                line = utils::remove_pointer_spaces(&line);
-            }
-            if L::IS_CPP && line.contains("&") {
-                line = utils::remove_reference_spaces(&line);
-            }
-            lines.push(line);
-        }
-        return lines.join("\n");
     }
 
     result = parts.join(" ");
-    if result.contains(",") { result = utils::remove_whitespace_before_commas(&result); }
-    result = utils::remove_unnecessary_spaces(&result);
+    if result.contains(" ,") { result = utils::remove_whitespace_before_commas(&result); }
+    result = utils::remove_unnecessary_spaces_owned(result);
     if L::IS_CPP && result.contains("= \t[") {
         let idx = result.find("= \t[").unwrap();
         result.remove(idx + 2);
     }
-    if result.contains("*") { result = utils::remove_pointer_spaces(&result); }
+    if result.contains(" *") { result = utils::remove_pointer_spaces_owned(result); }
     if L::IS_CPP {
-        if result.contains("&") { result = utils::remove_reference_spaces(&result); }
+        if result.contains(" &") { result = utils::remove_reference_spaces_owned(result); }
         if result.contains("::") && !result.contains("operator") {
             result = utils::remove_object_constructor_space(&result);
         }
@@ -763,113 +771,113 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
         match node.grammar_name() {
             "compound_statement" => {
                 let compound_statement = handle_compound_statement(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 if L::IS_CPP {
                     result = utils::remove_reference_spaces(&result);
                 }
-                result += format!("\n{}\n", compound_statement).as_str();
+                let _ = write!(result, "\n{}\n", compound_statement);
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
-                result += format!("{} ", primitive_type).as_str();
+                let _ = write!(result, "{} ", primitive_type);
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
-                result += format!("{} ", type_qualifier).as_str();
+                let _ = write!(result, "{} ", type_qualifier);
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!("{} ", identifier).as_str();
+                let _ = write!(result, "{} ", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!("{} ", qualified_identifier).as_str();
+                let _ = write!(result, "{} ", qualified_identifier);
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                result += format!("{} ", error).as_str();
+                let _ = write!(result, "{} ", error);
             },
             "function_declarator" => {
                 let function_declarator = handle_function_declarator(ctx, node, src);
-                result += format!("{}\n", function_declarator).as_str();
+                let _ = write!(result, "{}\n", function_declarator);
             },
             "default_method_clause" => {
                 let default_method_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!("{}\n", default_method_clause).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "{}\n", default_method_clause);
             },
             "delete_method_clause" => {
                 let delete_method_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!("{}\n", delete_method_clause).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "{}\n", delete_method_clause);
             },
             "pure_virtual_clause" => {
                 let pure_virtual_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!("{}\n", pure_virtual_clause).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "{}\n", pure_virtual_clause);
             },
             "explicit_function_specifier" => {
                 let explicit_function_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", explicit_function_specifier).as_str();
+                let _ = write!(result, "{} ", explicit_function_specifier);
             },
             "pointer_declarator" => {
                 let pointer_declarator = handle_pointer_declarator(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!("{}\n", pointer_declarator).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "{}\n", pointer_declarator);
             },
             "parenthesized_declarator" => {
                 let parenthesized_declarator = handle_parenthesized_declarator(ctx, node, src);
-                result += format!("{}\n", parenthesized_declarator).as_str();
+                let _ = write!(result, "{}\n", parenthesized_declarator);
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);
-                result += format!("{} ", struct_specifier.trim_end()).as_str();
+                let _ = write!(result, "{} ", struct_specifier.trim_end());
             },
             "union_specifier" => {
                 let union_specifier = handle_union_specifier(ctx, node, src);
-                result += format!("{} ", union_specifier.trim_end()).as_str();
+                let _ = write!(result, "{} ", union_specifier.trim_end());
             },
             "enum_specifier" => {
                 let enum_specifier = handle_enum_specifier(ctx, node, src);
-                result += format!("{} ", enum_specifier.trim_end()).as_str();
+                let _ = write!(result, "{} ", enum_specifier.trim_end());
             },
             "class_specifier" => {
                 let class_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", class_specifier.trim_end()).as_str();
+                let _ = write!(result, "{} ", class_specifier.trim_end());
             },
             "storage_class_specifier" => {
                 let storage_class_specifier = handle_storage_class_specifier(ctx, node, src);
-                result += format!("{} ", storage_class_specifier).as_str();
+                let _ = write!(result, "{} ", storage_class_specifier);
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = handle_sized_type_specifier(ctx, node, src);
-                result += format!("{} ", sized_type_specifier).as_str();
+                let _ = write!(result, "{} ", sized_type_specifier);
             },
             "template_type" => {
                 let template_type = lang_node(ctx, node, src);
-                result += format!("{} ", template_type).as_str();
+                let _ = write!(result, "{} ", template_type);
             },
             "reference_declarator" => {
                 let reference_declarator = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!("{}\n", reference_declarator).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "{}\n", reference_declarator);
             },
             "optional_parameter_declaration" => {
                 let optional_parameter_declaration = lang_node(ctx, node, src);
-                result += format!("{} ", optional_parameter_declaration).as_str();
+                let _ = write!(result, "{} ", optional_parameter_declaration);
             },
             "operator_cast" => {
                 let operator_cast = lang_node(ctx, node, src);
-                result += format!("{} ", operator_cast).as_str();
+                let _ = write!(result, "{} ", operator_cast);
             },
             "placeholder_type_specifier" => {
                 let placeholder_type_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", placeholder_type_specifier.trim()).as_str();
+                let _ = write!(result, "{} ", placeholder_type_specifier.trim());
             },
             "field_initializer_list" => {
                 let field_initializer_list = lang_node(ctx, node, src);
-                result += format!("{} ", field_initializer_list).as_str();
-                result = result.trim_end().to_string();
+                let _ = write!(result, "{} ", field_initializer_list);
+                result.truncate(result.trim_end().len());
                 result += "\n";
             },
             "comment" => {
@@ -878,24 +886,24 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
             },
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = handle_attribute(node, src);
-                result += format!("{} ", attribute).as_str();
+                let _ = write!(result, "{} ", attribute);
             },
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = handle_alignas_qualifier(ctx, node, src);
-                result += format!("{} ", alignas).as_str();
+                let _ = write!(result, "{} ", alignas);
             },
             "requires_clause" if L::IS_CPP => {
                 let requires_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!(" {}\n", requires_clause).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, " {}\n", requires_clause);
             },
             "dependent_type" => {
                 let dependent_type = lang_node(ctx, node, src);
-                result += format!("{} ", dependent_type).as_str();
+                let _ = write!(result, "{} ", dependent_type);
             },
             "declaration" if !L::IS_CPP => {
                 let declaration = handle_declaration(ctx, node, src);
-                result += format!("{}\n", declaration).as_str();
+                let _ = write!(result, "{}\n", declaration);
             },
             "virtual" => result += "virtual ",
             "inline" => result += "inline ",
@@ -904,7 +912,7 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
             "constinit" => result += "constinit ",
             "friend" => result += "friend ",
             ";" => {
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += ";\n";
             },
             _ => println!("You shouldn't be here (cpp function_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -912,14 +920,16 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
     }
     if L::IS_CPP {
         if let Some(brace_idx) = result.find("\n{") {
-            let sig = utils::remove_reference_spaces(&result[..brace_idx]);
-            result = format!("{}{}", sig, &result[brace_idx..]);
+            if result[..brace_idx].contains(" &") {
+                let sig = utils::remove_reference_spaces(&result[..brace_idx]);
+                result = format!("{}{}", sig, &result[brace_idx..]);
+            }
         } else {
-            result = utils::remove_reference_spaces(&result);
+            result = utils::remove_reference_spaces_owned(result);
         }
     }
-    result = utils::ensure_space_after_char(&result, '=');
-    result = result.trim_end().to_string();
+    result = utils::ensure_space_after_char_owned(result, '=');
+    result.truncate(result.trim_end().len());
     return result;
 }
 
@@ -982,14 +992,14 @@ pub fn handle_block_function_definition<L: AstLang>(ctx: &L, root: Node, src: &s
 }
 
 pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = "".to_string();
+    let mut result = String::new();
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "assignment_expression" => {
                 result = handle_assignment_expression(ctx, node, src);
             },
             "update_expression" => {
-                result = handle_update_expression(node, src);
+                result = handle_update_expression(node, src).into_owned();
             },
             "call_expression" => {
                 result = handle_call_expression(ctx, node, src);
@@ -998,7 +1008,7 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 result = handle_identifier(ctx, node, src).to_string();
             },
             "qualified_identifier" => {
-                result = lang_node(ctx, node, src);
+                result = lang_node(ctx, node, src).into_owned();
             },
             "binary_expression" => {
                 result = handle_binary_expression(ctx, node, src);
@@ -1028,13 +1038,13 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 result = handle_compound_literal_expression(ctx, node, src);
             },
             "new_expression" => {
-                result = lang_node(ctx, node, src);
+                result = lang_node(ctx, node, src).into_owned();
             },
             "delete_expression" => {
-                result = lang_node(ctx, node, src);
+                result = lang_node(ctx, node, src).into_owned();
             },
             "throw_statement" => {
-                result = lang_node(ctx, node, src);
+                result = lang_node(ctx, node, src).into_owned();
             },
             "comma_expression" => {
                 result = handle_comma_expression(ctx, node, src);
@@ -1046,7 +1056,7 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 result = handle_alignof_expression(ctx, node, src);
             },
             "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
-                result = lang_node(ctx, node, src);
+                result = lang_node(ctx, node, src).into_owned();
             },
             "ERROR" => {
                 if L::IS_CPP {
@@ -1062,9 +1072,9 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 result = handle_gnu_asm_expression(node, src).to_string();
             },
             "lambda_expression" => {
-                result = lang_node(ctx, node, src);
-                let head = result.split("\n").collect::<Vec<&str>>()[0].to_string();
-                let mut temp = result.split("\n").collect::<Vec<&str>>()[1..].join("\n");
+                result = lang_node(ctx, node, src).into_owned();
+                let head = result.split("\n").next().unwrap_or("").to_string();
+                let mut temp = result.split("\n").skip(1).collect::<Vec<&str>>().join("\n");
                 temp = utils::add_all_leading_tabs(&temp);
                 result = format!("{}\n{}", head, temp);
             },
@@ -1073,8 +1083,8 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 else { result = handle_number_literal(node, src).to_string(); }
             },
             "string_literal" => {
-                if L::IS_CPP { result += handle_string_literal(ctx, node, src).as_str(); }
-                else { result = handle_string_literal(ctx, node, src); }
+                if L::IS_CPP { result += &handle_string_literal(ctx, node, src); }
+                else { result = handle_string_literal(ctx, node, src).into_owned(); }
             },
             "concatenated_string" => result += handle_concatenated_string(ctx, node, src).as_str(),
             "raw_string_literal" => result += handle_raw_string_literal(node, src),
@@ -1092,8 +1102,8 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             },
             ";" => {
                 if !node.is_missing() {
-                    result = result.trim_end().to_string();
-                    result += ";";
+                    result.truncate(result.trim_end().len());
+                    result.push(';');
                 }
             },
             _ => println!("You shouldn't be here (cpp expression_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -1102,7 +1112,7 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
     if result.ends_with("\n\t") {
         result.truncate(result.len() - 2);
     }
-    result = utils::remove_unnecessary_spaces(&result);
+    result = utils::remove_unnecessary_spaces_owned(result);
     return result;
 }
 
@@ -1397,8 +1407,10 @@ pub fn handle_inner_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: 
 }
 
 pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut parts = Vec::<Cow<'_, str>>::new();
-    let children: Vec<Node> = root.children(&mut root.walk()).collect();
+    let child_cnt = root.child_count();
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(child_cnt);
+    let mut children = Vec::with_capacity(child_cnt);
+    children.extend(root.children(&mut root.walk()));
     let mut idx = 0usize;
     while idx < children.len() {
         let node = children[idx];
@@ -1500,23 +1512,19 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 parts.push(Cow::from(format!("\t{}", preproc_include)));
             },
             "try_statement" => {
-                let mut try_statement = lang_node(ctx, node, src);
-                try_statement = utils::add_all_leading_tabs(&try_statement);
+                let try_statement = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(try_statement));
             },
             "alias_declaration" => {
-                let mut alias_declaration = lang_node(ctx, node, src);
-                alias_declaration = utils::add_all_leading_tabs(&alias_declaration);
+                let alias_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(alias_declaration));
             },
             "using_declaration" => {
-                let mut using_declaration = lang_node(ctx, node, src);
-                using_declaration = utils::add_all_leading_tabs(&using_declaration);
+                let using_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(using_declaration));
             },
             "static_assert_declaration" => {
-                let mut static_assert_declaration = lang_node(ctx, node, src);
-                static_assert_declaration = utils::add_all_leading_tabs(&static_assert_declaration);
+                let static_assert_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(static_assert_declaration));
             },
             "type_definition" => {
@@ -1550,8 +1558,7 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 parts.push(Cow::from(for_statement));
             },
             "for_range_loop" => {
-                let mut for_range_loop = lang_node(ctx, node, src);
-                for_range_loop = utils::add_all_leading_tabs(&for_range_loop);
+                let for_range_loop = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(for_range_loop));
             },
             "function_definition" => {
@@ -1613,7 +1620,7 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
 }
 
 pub fn handle_call_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = "".to_string();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()));
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "call_expression" => {
@@ -1724,8 +1731,9 @@ pub fn format_control_flow_body(
     allow_else_if: bool,
     src: &str,
 ) -> String {
+    let is_empty_semi = body_kind == ";" || (body_kind == "expression_statement" && body_str.trim() == ";");
     let needs_braces = body_kind != "compound_statement"
-        && body_kind != ";"
+        && !is_empty_semi
         && !body_kind.is_empty()
         && !(allow_else_if && body_kind == "if_statement")
         && (!mid_comments.is_empty()
@@ -1742,7 +1750,7 @@ pub fn format_control_flow_body(
             ));
 
     if !needs_braces {
-        if body_kind == ";" && mid_comments.is_empty() {
+        if is_empty_semi && mid_comments.is_empty() {
             return format!("{};", header);
         }
         let mut parts = Vec::<Cow<'_, str>>::new();
@@ -1859,7 +1867,7 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
             "for_range_loop" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
             },
             "while_statement" => {
                 seen_body = true;
@@ -1884,7 +1892,7 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
             "throw_statement" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
             },
             "switch_statement" => {
                 seen_body = true;
@@ -1895,6 +1903,12 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 seen_body = true;
                 body_kind = kind;
                 body_str = "break;".to_string();
+            },
+            "attributed_statement" => {
+                seen_body = true;
+                let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
+                body_kind = if has_compound { "compound_statement" } else { kind };
+                body_str = handle_attributed_statement(ctx, node, src);
             },
             ";" => {
                 seen_body = true;
@@ -1968,7 +1982,7 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "for_range_loop" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
             },
             "while_statement" => {
                 seen_body = true;
@@ -1998,7 +2012,13 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "throw_statement" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "attributed_statement" => {
+                seen_body = true;
+                let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
+                body_kind = if has_compound { "compound_statement" } else { kind };
+                body_str = handle_attributed_statement(ctx, node, src);
             },
             ";" => {
                 seen_body = true;
@@ -2030,11 +2050,11 @@ pub fn handle_switch_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
-                result += format!("{} ", parenthesized_expression).as_str();
+                let _ = write!(result, "{} ", parenthesized_expression);
             },
             "condition_clause" => {
                 let condition_clause = lang_node(ctx, node, src);
-                result += format!("{} ", condition_clause).as_str();
+                let _ = write!(result, "{} ", condition_clause);
             },
             _ => println!("You shouldn't be here (cpp switch_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -2049,16 +2069,16 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
         match node.grammar_name() {
             "expression_statement" => {
                 let expression_statement = handle_expression_statement(ctx, node, src);
-                result += format!("\t{}\n", expression_statement).as_str();
+                let _ = write!(result, "\t{}\n", expression_statement);
             },
             "compound_statement" => {
                 let compound_statement = handle_inner_compound_statement(ctx, node, src);
                 if result.ends_with(":\n") {
                     result.pop();
-                    result += format!(" {}\n", compound_statement).as_str();
+                    let _ = write!(result, " {}\n", compound_statement);
                     opened_inline_brace = true;
                 } else {
-                    result += format!("{}\n", compound_statement).as_str();
+                    let _ = write!(result, "{}\n", compound_statement);
                 }
             },
             "case" => {
@@ -2076,19 +2096,19 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             "declaration" => {
                 let mut declaration = handle_declaration(ctx, node, src);
                 declaration = utils::add_all_leading_tabs(&declaration);
-                result += format!("{}\n", declaration).as_str();
+                let _ = write!(result, "{}\n", declaration);
             },
             "return_statement" => {
                 let return_statement = handle_return_statement(ctx, node, src);
-                result += format!("\t{}\n", return_statement).as_str();
+                let _ = write!(result, "\t{}\n", return_statement);
             },
             "if_statement" => {
                 let if_statement = handle_if_statement(ctx, node, src);
-                result += format!("\t{}\n", if_statement).as_str();
+                let _ = write!(result, "\t{}\n", if_statement);
             },
             "goto_statement" => {
                 let goto_statement = handle_goto_statement(ctx, node, src);
-                result += format!("\t{}\n", goto_statement).as_str();
+                let _ = write!(result, "\t{}\n", goto_statement);
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
@@ -2100,7 +2120,7 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             },
             "switch_statement" => {
                 let switch_statement = handle_switch_statement(ctx, node, src);
-                result += format!("{}\n", switch_statement).as_str();
+                let _ = write!(result, "{}\n", switch_statement);
             },
             "default" => {
                 result += "default"
@@ -2128,32 +2148,32 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             },
             "while_statement" => {
                 let while_statement = handle_while_statement(ctx, node, src);
-                result += format!("\t{}\n", while_statement).as_str();
+                let _ = write!(result, "\t{}\n", while_statement);
             },
             "for_statement" => {
                 let for_statement = handle_for_statement(ctx, node, src);
-                result += format!("\t{}\n", for_statement).as_str();
+                let _ = write!(result, "\t{}\n", for_statement);
             },
             "for_range_loop" => {
                 let for_range_loop = lang_node(ctx, node, src);
-                result += format!("\t{}\n", for_range_loop).as_str();
+                let _ = write!(result, "\t{}\n", for_range_loop);
             },
             "do_statement" => {
                 let do_statement = handle_do_statement(ctx, node, src);
-                result += format!("\t{}\n", do_statement).as_str();
+                let _ = write!(result, "\t{}\n", do_statement);
             },
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
                 if labeled_statement_has_case(node) {
-                    result += format!("{}\n", labeled_statement).as_str();
+                    let _ = write!(result, "{}\n", labeled_statement);
                 } else {
-                    result += format!("\t{}\n", labeled_statement).as_str();
+                    let _ = write!(result, "\t{}\n", labeled_statement);
                 }
             },
             "function_definition" => {
                 let mut function_definition = handle_block_function_definition(ctx, node, src);
                 function_definition = utils::add_all_leading_tabs(&function_definition);
-                result += format!("{}\n", function_definition).as_str();
+                let _ = write!(result, "{}\n", function_definition);
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
@@ -2174,10 +2194,10 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             "attributed_statement" => {
                 let mut attributed_statement = handle_attributed_statement(ctx, node, src);
                 attributed_statement = utils::add_all_leading_tabs(&attributed_statement);
-                result += format!("{}\n", attributed_statement).as_str();
+                let _ = write!(result, "{}\n", attributed_statement);
             },
             ":" => {
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += ":\n"
             },
             ";" => result += ";",
@@ -2199,7 +2219,7 @@ pub fn handle_goto_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
                 result += &identifier;
             },
             ";" => {
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += ";";
             },
             _ => println!("You shouldn't be here (cpp goto_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -2264,7 +2284,7 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "for_range_loop" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
             },
             "while_statement" => {
                 seen_body = true;
@@ -2299,7 +2319,13 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "throw_statement" => {
                 seen_body = true;
                 body_kind = kind;
-                body_str = lang_node(ctx, node, src);
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "attributed_statement" => {
+                seen_body = true;
+                let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
+                body_kind = if has_compound { "compound_statement" } else { kind };
+                body_str = handle_attributed_statement(ctx, node, src);
             },
             ";" => {
                 seen_body = true;
@@ -2314,7 +2340,7 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
 }
 
 pub fn handle_argument_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "," => result += ", ",
@@ -2419,9 +2445,8 @@ pub fn handle_argument_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 result += &parameter_pack_expansion;
             },
             "lambda_expression" => {
-                let mut lambda_expression = lang_node(ctx, node, src);
-                lambda_expression = utils::add_all_leading_tabs(&lambda_expression).trim_start().to_string();
-                result += &lambda_expression;
+                let lambda_expression = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                result += lambda_expression.trim_start();
             },
             "compound_literal_expression" => {
                 let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
@@ -2737,35 +2762,35 @@ pub fn handle_pointer_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "function_declarator" => {
                 let function_declarator = handle_function_declarator(ctx, node, src);
-                result += format!(" {}", function_declarator).as_str();
+                let _ = write!(result, " {}", function_declarator);
             },
             "parenthesized_declarator" => {
                 let parenthesized_declarator = handle_parenthesized_declarator(ctx, node, src);
-                result += format!(" {}", parenthesized_declarator).as_str();
+                let _ = write!(result, " {}", parenthesized_declarator);
             },
             "type_identifier" => {
                 let type_identifier = handle_type_identifier(node, src);
-                result += format!(" {}", type_identifier).as_str();
+                let _ = write!(result, " {}", type_identifier);
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
-                result += format!(" {}", type_qualifier).as_str();
+                let _ = write!(result, " {}", type_qualifier);
             },
             "field_identifier" => {
                 let field_identifier = handle_field_identifier(node, src);
-                result += format!(" {}", field_identifier).as_str();
+                let _ = write!(result, " {}", field_identifier);
             },
             "array_declarator" => {
                 let array_declarator = handle_array_declarator(ctx, node, src);
-                result += format!(" {}", array_declarator).as_str();
+                let _ = write!(result, " {}", array_declarator);
             },
             "reference_declarator" => {
                 let reference_declarator = lang_node(ctx, node, src);
@@ -2773,11 +2798,11 @@ pub fn handle_pointer_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
             },
             "ms_pointer_modifier" => {
                 let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
-                result += format!(" {}", modifier).as_str();
+                let _ = write!(result, " {}", modifier);
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                result += format!(" {}", error).as_str();
+                let _ = write!(result, " {}", error);
             },
             _ => println!("You shouldn't be here (cpp pointer_declarator): {}: {}\n", node.kind(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -2828,17 +2853,17 @@ fn try_format_cpp_bool_template_call<L: AstLang>(ctx: &L, root: Node, src: &str)
     {
         return None;
     }
-    let callee_str = match callee.grammar_name() {
-        "identifier" => handle_identifier(ctx, callee, src).to_string(),
+    let callee_str: Cow<'_, str> = match callee.grammar_name() {
+        "identifier" => Cow::Borrowed(handle_identifier(ctx, callee, src)),
         "qualified_identifier" => lang_node(ctx, callee, src),
-        "field_expression" => handle_field_expression(ctx, callee, src),
+        "field_expression" => Cow::Owned(handle_field_expression(ctx, callee, src)),
         _ => return None,
     };
-    let targ_str = match targ.grammar_name() {
-        "true" => "true".to_string(),
-        "false" => "false".to_string(),
-        "number_literal" => handle_number_literal(targ, src).to_string(),
-        "identifier" => handle_identifier(ctx, targ, src).to_string(),
+    let targ_str: Cow<'_, str> = match targ.grammar_name() {
+        "true" => Cow::Borrowed("true"),
+        "false" => Cow::Borrowed("false"),
+        "number_literal" => Cow::Borrowed(handle_number_literal(targ, src)),
+        "identifier" => Cow::Borrowed(handle_identifier(ctx, targ, src)),
         "qualified_identifier" => lang_node(ctx, targ, src),
         _ => return None,
     };
@@ -2850,7 +2875,7 @@ pub fn handle_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
     if let Some(tmpl_call) = try_format_cpp_bool_template_call(ctx, root, src) {
         return tmpl_call;
     }
-    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -2997,7 +3022,7 @@ pub fn handle_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
     }
     let mut result = utils::join_expr_parts(&parts);
     if !L::IS_CPP {
-        result = utils::remove_unnecessary_spaces(&result);
+        result = utils::remove_unnecessary_spaces_owned(result);
     }
     return result;
 }
@@ -3006,7 +3031,7 @@ pub fn handle_inner_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str
     if let Some(tmpl_call) = try_format_cpp_bool_template_call(ctx, root, src) {
         return tmpl_call;
     }
-    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -3199,7 +3224,7 @@ pub fn handle_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node, src: &st
 }
 
 pub fn handle_parenthesized_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()));
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "call_expression" => {
@@ -3341,7 +3366,7 @@ pub fn handle_parenthesized_expression<L: AstLang>(ctx: &L, root: Node, src: &st
                         result += " ";
                     }
                 } else {
-                    result += format!("{} ", error).as_str();
+                    let _ = write!(result, "{} ", error);
                 }
             },
             "(" => result += "(",
@@ -3551,6 +3576,9 @@ pub fn handle_parameter_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) 
             "alignas_qualifier" | "alignas_specifier" => {
                 parts.push(Cow::from(handle_alignas_qualifier(ctx, node, src)));
             },
+            "attribute_specifier" | "attribute_declaration" => {
+                parts.push(Cow::Borrowed(handle_attribute(node, src)));
+            },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
@@ -3644,7 +3672,7 @@ pub fn handle_subscript_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -
 }
 
 pub fn handle_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()));
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -3866,9 +3894,13 @@ pub fn handle_cast_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let string_literal = handle_string_literal(ctx, node, src);
                 result += &string_literal;
             },
-            "concatenated_string" if !L::IS_CPP => {
+            "concatenated_string" => {
                 let concatenated_string = handle_concatenated_string(ctx, node, src);
                 result += &concatenated_string;
+            },
+            "raw_string_literal" => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
             },
             "unary_expression" => {
                 let unary_expression = handle_unary_expression(ctx, node, src);
@@ -3895,6 +3927,10 @@ pub fn handle_cast_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "update_expression" => {
                 let update_expression = handle_update_expression(node, src);
                 result += &update_expression;
+            },
+            "ERROR" => {
+                let error = handle_error(ctx, node, src);
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => println!("You shouldn't be here (cpp cast_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -4037,8 +4073,7 @@ pub fn handle_init_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 parts.push(Cow::from(new_expression));
             },
             "lambda_expression" => {
-                let mut lambda_expression = lang_node(ctx, node, src);
-                lambda_expression = utils::add_all_leading_tabs(&lambda_expression);
+                let lambda_expression = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(lambda_expression));
             },
             "update_expression" => {
@@ -4167,15 +4202,15 @@ pub fn handle_type_descriptor<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
         }
     }
     let mut result = parts.join(" ");
-    result = utils::remove_pointer_spaces(&result);
+    result = utils::remove_pointer_spaces_owned(result);
     if L::IS_CPP {
-        result = utils::remove_reference_spaces(&result);
+        result = utils::remove_reference_spaces_owned(result);
     }
     return result;
 }
 
 pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -4283,9 +4318,8 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 result += &template_function;
             },
             "lambda_expression" => {
-                let mut lambda_expression = lang_node(ctx, node, src);
-                lambda_expression = utils::add_all_leading_tabs(&lambda_expression).trim_start().to_string();
-                result += &lambda_expression;
+                let lambda_expression = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                result += lambda_expression.trim_start();
             },
             "new_expression" => {
                 let new_expression = lang_node(ctx, node, src);
@@ -4360,35 +4394,35 @@ pub fn handle_sizeof_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "field_expression" => {
                 let field_expression = handle_field_expression(ctx, node, src);
-                result += format!(" {}", field_expression).as_str();
+                let _ = write!(result, " {}", field_expression);
             },
             "subscript_expression" => {
                 let subscript_expression = handle_subscript_expression(ctx, node, src);
-                result += format!(" {}", subscript_expression).as_str();
+                let _ = write!(result, " {}", subscript_expression);
             },
             "pointer_expression" => {
                 let pointer_expression = handle_pointer_expression(ctx, node, src);
-                result += format!(" {}", pointer_expression).as_str();
+                let _ = write!(result, " {}", pointer_expression);
             },
             "unary_expression" => {
                 let unary_expression = handle_unary_expression(ctx, node, src);
-                result += format!(" {}", unary_expression).as_str();
+                let _ = write!(result, " {}", unary_expression);
             },
             "call_expression" => {
                 let call_expression = handle_call_expression(ctx, node, src);
-                result += format!(" {}", call_expression).as_str();
+                let _ = write!(result, " {}", call_expression);
             },
             "string_literal" if !L::IS_CPP => {
                 let string_literal = handle_string_literal(ctx, node, src);
-                result += format!(" {}", string_literal).as_str();
+                let _ = write!(result, " {}", string_literal);
             },
             _ => println!("You shouldn't be here (cpp sizeof_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -4448,11 +4482,11 @@ pub fn handle_abstract_pointer_declarator<L: AstLang>(ctx: &L, root: Node, src: 
             },
             "ms_pointer_modifier" => {
                 let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
-                result += format!(" {}", modifier).as_str();
+                let _ = write!(result, " {}", modifier);
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
-                result += format!(" {}", type_qualifier).as_str();
+                let _ = write!(result, " {}", type_qualifier);
             },
             "*" => result += "*",
             _ => println!("You shouldn't be here (cpp abstract_pointer_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -4671,7 +4705,7 @@ pub fn handle_unary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                         result += " ";
                     }
                 } else {
-                    result += format!("{} ", error).as_str();
+                    let _ = write!(result, "{} ", error);
                 }
             },
             "true" => result += "true",
@@ -4785,21 +4819,23 @@ pub fn handle_array_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
     return result;
 }
 
-pub fn handle_string_literal<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut parts = Vec::<Cow<'_, str>>::new();
+pub fn handle_string_literal<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) -> Cow<'a, str> {
+    if !root.has_error() {
+        return Cow::Borrowed(root.utf8_text(src.as_bytes()).unwrap_or(""));
+    }
+    let mut out = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()));
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "string_content" | "escape_sequence" | "\"" | "L\"" | "u\"" | "U\"" | "u8\"" => {
-                parts.push(Cow::Borrowed(node.utf8_text(src.as_bytes()).unwrap_or("")));
+                out.push_str(node.utf8_text(src.as_bytes()).unwrap_or(""));
             },
             "ERROR" => {
-                parts.push(Cow::from(handle_error(ctx, node, src)));
+                out.push_str(&handle_error(ctx, node, src));
             },
             _ => println!("You shouldn't be here (cpp string_literal): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    let result = parts.join("");
-    return result;
+    Cow::Owned(out)
 }
 
 pub fn handle_concatenated_string<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
@@ -4849,7 +4885,7 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 if same_line && expression_statement.trim() == ";" {
                     result += ";";
                 } else {
-                    result += format!("{}{}", sep, expression_statement).as_str();
+                    let _ = write!(result, "{}{}", sep, expression_statement);
                 }
             },
             "identifier" => {
@@ -4858,73 +4894,73 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             },
             "return_statement" => {
                 let return_statement = handle_return_statement(ctx, node, src);
-                result += format!("{}{}", sep, return_statement).as_str();
+                let _ = write!(result, "{}{}", sep, return_statement);
             },
             "if_statement" => {
                 let if_statement = handle_if_statement(ctx, node, src);
-                result += format!("{}{}", sep, if_statement).as_str();
+                let _ = write!(result, "{}{}", sep, if_statement);
             },
             "switch_statement" => {
                 let switch_statement = handle_switch_statement(ctx, node, src);
-                result += format!("{}{}", sep, switch_statement).as_str();
+                let _ = write!(result, "{}{}", sep, switch_statement);
             },
             "while_statement" => {
                 let while_statement = handle_while_statement(ctx, node, src);
-                result += format!("{}{}", sep, while_statement).as_str();
+                let _ = write!(result, "{}{}", sep, while_statement);
             },
             "for_statement" => {
                 let for_statement = handle_for_statement(ctx, node, src);
-                result += format!("{}{}", sep, for_statement).as_str();
+                let _ = write!(result, "{}{}", sep, for_statement);
             },
             "for_range_loop" => {
                 let for_range_loop = lang_node(ctx, node, src);
-                result += format!("{}{}", sep, for_range_loop).as_str();
+                let _ = write!(result, "{}{}", sep, for_range_loop);
             },
             "do_statement" => {
                 let do_statement = handle_do_statement(ctx, node, src);
-                result += format!("{}{}", sep, do_statement).as_str();
+                let _ = write!(result, "{}{}", sep, do_statement);
             },
             "goto_statement" => {
                 let goto_statement = handle_goto_statement(ctx, node, src);
-                result += format!("{}{}", sep, goto_statement).as_str();
+                let _ = write!(result, "{}{}", sep, goto_statement);
             },
             "declaration" => {
                 let declaration = handle_declaration(ctx, node, src);
-                result += format!("{}{}", sep, declaration).as_str();
+                let _ = write!(result, "{}{}", sep, declaration);
             },
             "compound_statement" => {
                 let compound_statement = handle_inner_compound_statement(ctx, node, src);
-                result += format!("{}{}", sep, compound_statement).as_str();
+                let _ = write!(result, "{}{}", sep, compound_statement);
             },
             "function_definition" => {
                 let function_definition = handle_block_function_definition(ctx, node, src);
-                result += format!("{}{}", sep, function_definition).as_str();
+                let _ = write!(result, "{}{}", sep, function_definition);
             },
             "case_statement" => {
                 let mut case_statement = handle_case_statement(ctx, node, src);
                 case_statement = utils::remove_blank_lines(case_statement.split("\n").collect::<Vec<&str>>());
                 if same_line {
-                    result += format!(" {}", case_statement.trim_start()).as_str();
+                    let _ = write!(result, " {}", case_statement.trim_start());
                 } else if result.ends_with('\n') {
                     result += &case_statement;
                 } else {
-                    result += format!("\n{}", case_statement).as_str();
+                    let _ = write!(result, "\n{}", case_statement);
                 }
             },
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
                 if same_line {
-                    result += format!(" {}", labeled_statement.trim_start()).as_str();
+                    let _ = write!(result, " {}", labeled_statement.trim_start());
                 } else if has_case {
                     if result.ends_with('\n') {
                         result += &labeled_statement;
                     } else {
-                        result += format!("\n{}", labeled_statement).as_str();
+                        let _ = write!(result, "\n{}", labeled_statement);
                     }
                 } else if !L::IS_CPP {
-                    result += format!("{}{}", sep, labeled_statement).as_str();
+                    let _ = write!(result, "{}{}", sep, labeled_statement);
                 } else {
-                    result += format!("\n{}", labeled_statement).as_str();
+                    let _ = write!(result, "\n{}", labeled_statement);
                 }
             },
             "comment" => {
@@ -4935,8 +4971,8 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                     utils::append_comment_to_result(&mut result, &comment, node.start_byte(), src, "\n\t", "", false);
                 }
             },
-            "break_statement" => result += format!("{}break;", sep).as_str(),
-            "continue_statement" => result += format!("{}continue;", sep).as_str(),
+            "break_statement" => { let _ = write!(result, "{}break;", sep); },
+            "continue_statement" => { let _ = write!(result, "{}continue;", sep); },
             ":" => {
                 if !L::IS_CPP || same_line {
                     result += ":";
@@ -4997,6 +5033,10 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             "goto_statement" => {
                 let goto_statement = handle_goto_statement(ctx, node, src);
                 vec.push(Cow::from(goto_statement));
+            },
+            "attributed_statement" => {
+                let attributed_statement = handle_attributed_statement(ctx, node, src);
+                vec.push(Cow::from(attributed_statement));
             },
             "update_expression" => {
                 let update_expression = handle_update_expression(node, src);
@@ -5074,7 +5114,7 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             },
             "declaration" => {
                 let declaration = handle_declaration(ctx, node, src);
-                if !reached_header_end { temp += format!("{} ", declaration).as_str(); }
+                if !reached_header_end { let _ = write!(temp, "{} ", declaration); }
                 else { vec.push(Cow::from(declaration)); }
             },
             "expression_statement" => {
@@ -5109,7 +5149,7 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             "(" => temp += "(",
             ")" => {
                 reached_header_end = true;
-                temp = temp.trim_end().to_string();
+                temp.truncate(temp.trim_end().len());
                 temp += ")";
                 vec.push(Cow::from(temp));
                 temp = "".to_string();
@@ -5139,7 +5179,7 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             }
         }
         if let Some(body_str) = vec.last().map(|s| s.as_ref().to_string()) {
-            if !last_body_kind.is_empty() && last_body_kind != "compound_statement" && last_body_kind != ";" {
+            if !last_body_kind.is_empty() && last_body_kind != "compound_statement" {
                 return format_control_flow_body(&vec[0], &mid_comments, last_body_kind, &body_str, false, src);
             }
         }
@@ -5154,31 +5194,31 @@ pub fn handle_struct_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
         match node.grammar_name() {
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "template_type" => {
                 let template_type = lang_node(ctx, node, src);
-                result += format!(" {}", template_type).as_str();
+                let _ = write!(result, " {}", template_type);
             },
             "virtual_specifier" => {
                 let virtual_specifier = lang_node(ctx, node, src);
-                result += format!(" {}", virtual_specifier).as_str();
+                let _ = write!(result, " {}", virtual_specifier);
             },
             "base_class_clause" => {
                 let base_class_clause = lang_node(ctx, node, src);
-                result += format!(" {}", base_class_clause).as_str();
+                let _ = write!(result, " {}", base_class_clause);
             },
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = handle_attribute(node, src);
-                result += format!(" {}", attribute).as_str();
+                let _ = write!(result, " {}", attribute);
             },
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = handle_alignas_qualifier(ctx, node, src);
-                result += format!(" {}", alignas).as_str();
+                let _ = write!(result, " {}", alignas);
             },
             "field_declaration_list" => {
                 let field_declaration_list = handle_field_declaration_list(ctx, node, src);
@@ -5186,8 +5226,8 @@ pub fn handle_struct_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                     result += &field_declaration_list;
                 }
                 else {
-                    result = result.trim_end().to_string();
-                    result += format!("\n{}", field_declaration_list).as_str();
+                    result.truncate(result.trim_end().len());
+                    let _ = write!(result, "\n{}", field_declaration_list);
                 }
             },
             "struct" => result += "struct",
@@ -5203,80 +5243,80 @@ pub fn handle_type_definition<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
         match node.grammar_name() {
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "template_type" => {
                 let template_type = lang_node(ctx, node, src);
-                result += format!(" {}", template_type).as_str();
+                let _ = write!(result, " {}", template_type);
             },
             "typedef" => {
                 if L::IS_CPP { result += "typedef"; } else { result += "typedef "; }
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
-                if L::IS_CPP { result += format!(" {}", primitive_type).as_str(); } else { result += primitive_type; }
+                if L::IS_CPP { let _ = write!(result, " {}", primitive_type); } else { result += primitive_type; }
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
-                if L::IS_CPP { result += format!(" {}", type_qualifier).as_str(); } else { result += format!("{} ", type_qualifier).as_str(); }
+                if L::IS_CPP { let _ = write!(result, " {}", type_qualifier); } else { let _ = write!(result, "{} ", type_qualifier); }
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = handle_sized_type_specifier(ctx, node, src);
-                if L::IS_CPP { result += format!(" {}", sized_type_specifier).as_str(); } else { result += &sized_type_specifier; }
+                if L::IS_CPP { let _ = write!(result, " {}", sized_type_specifier); } else { result += &sized_type_specifier; }
             },
             "function_declarator" => {
                 let function_declarator = handle_function_declarator(ctx, node, src);
-                result += format!(" {}", function_declarator).as_str();
+                let _ = write!(result, " {}", function_declarator);
             },
             "parenthesized_declarator" => {
                 let parenthesized_declarator = handle_parenthesized_declarator(ctx, node, src);
-                result += format!(" {}", parenthesized_declarator).as_str();
+                let _ = write!(result, " {}", parenthesized_declarator);
             },
             "array_declarator" => {
                 let array_declarator = handle_array_declarator(ctx, node, src);
-                result += format!(" {}", array_declarator).as_str();
+                let _ = write!(result, " {}", array_declarator);
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);
-                if L::IS_CPP { result += format!(" {}", struct_specifier).as_str(); } else { result += &struct_specifier; }
+                if L::IS_CPP { let _ = write!(result, " {}", struct_specifier); } else { result += &struct_specifier; }
             },
             "union_specifier" => {
                 let union_specifier = handle_union_specifier(ctx, node, src);
-                if L::IS_CPP { result += format!(" {}", union_specifier).as_str(); } else { result += &union_specifier; }
+                if L::IS_CPP { let _ = write!(result, " {}", union_specifier); } else { result += &union_specifier; }
             },
             "class_specifier" => {
                 let class_specifier = lang_node(ctx, node, src);
-                result += format!(" {}", class_specifier).as_str();
+                let _ = write!(result, " {}", class_specifier);
             },
             "pointer_declarator" => {
                 let pointer_declarator = handle_pointer_declarator(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += &pointer_declarator;
             },
             "pointer_type_declarator" => {
                 let pointer_type_declarator = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += &pointer_type_declarator;
             },
             "enum_specifier" => {
                 let enum_specifier = handle_enum_specifier(ctx, node, src);
                 if !L::IS_CPP {
-                    result = result.trim_end().to_string();
+                    result.truncate(result.trim_end().len());
                 }
-                result += format!(" {}", enum_specifier.trim_end()).as_str();
+                let _ = write!(result, " {}", enum_specifier.trim_end());
             },
             "dependent_type" => {
                 let dependent_type = lang_node(ctx, node, src);
-                result += format!(" {}", dependent_type).as_str();
+                let _ = write!(result, " {}", dependent_type);
             },
             "reference_declarator" => {
                 let reference_declarator = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
-                result += format!(" {}", reference_declarator).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, " {}", reference_declarator);
             },
             ";" => result += ";",
             "," => result += ", ",
@@ -5331,8 +5371,7 @@ pub fn handle_field_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str)
             },
             "template_declaration" => {
                 pending_incomplete_decl = false;
-                let mut template_declaration = lang_node(ctx, node, src);
-                template_declaration = utils::add_all_leading_tabs(&template_declaration);
+                let template_declaration = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
                 parts.push(Cow::from(template_declaration));
             },
             "friend_declaration" => {
@@ -5378,9 +5417,8 @@ pub fn handle_field_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str)
             },
             "class_specifier" => {
                 pending_incomplete_decl = false;
-                let mut class_specifier = lang_node(ctx, node, src);
-                class_specifier = format!("{};", class_specifier.trim_end());
-                class_specifier = utils::add_all_leading_tabs(&class_specifier);
+                let class_specifier = format!("{};", lang_node(ctx, node, src).trim_end());
+                let class_specifier = utils::add_all_leading_tabs(&class_specifier);
                 parts.push(Cow::from(class_specifier));
             },
             "comment" => {
@@ -5475,51 +5513,51 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
         match node.grammar_name() {
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!("{} ", identifier).as_str();
+                let _ = write!(result, "{} ", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!("{} ", qualified_identifier).as_str();
+                let _ = write!(result, "{} ", qualified_identifier);
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
-                result += format!("{} ", primitive_type).as_str();
+                let _ = write!(result, "{} ", primitive_type);
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = handle_sized_type_specifier(ctx, node, src);
-                result += format!("{} ", sized_type_specifier).as_str();
+                let _ = write!(result, "{} ", sized_type_specifier);
             },
             "template_type" => {
                 let template_type = lang_node(ctx, node, src);
-                result += format!("{} ", template_type).as_str();
+                let _ = write!(result, "{} ", template_type);
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
-                result += format!("{} ", type_qualifier).as_str();
+                let _ = write!(result, "{} ", type_qualifier);
             },
             "placeholder_type_specifier" => {
                 let placeholder_type_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", placeholder_type_specifier.trim()).as_str();
+                let _ = write!(result, "{} ", placeholder_type_specifier.trim());
             },
             "decltype" => {
                 let decltype = lang_node(ctx, node, src);
-                result += format!("{} ", decltype).as_str();
+                let _ = write!(result, "{} ", decltype);
             },
             "explicit_function_specifier" => {
                 let explicit_function_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", explicit_function_specifier).as_str();
+                let _ = write!(result, "{} ", explicit_function_specifier);
             },
             "array_declarator" => {
                 let array_declarator = handle_array_declarator(ctx, node, src);
-                result += format!("{} ", array_declarator).as_str();
+                let _ = write!(result, "{} ", array_declarator);
             },
             "reference_declarator" => {
                 let reference_declarator = lang_node(ctx, node, src);
-                result += format!("{} ", reference_declarator).as_str();
+                let _ = write!(result, "{} ", reference_declarator);
             },
             "pointer_declarator" => {
                 let pointer_declarator = handle_pointer_declarator(ctx, node, src);
-                result += format!("{} ", pointer_declarator).as_str();
+                let _ = write!(result, "{} ", pointer_declarator);
             },
             "parenthesized_declarator" => {
                 let parenthesized_declarator = handle_parenthesized_declarator(ctx, node, src);
@@ -5531,173 +5569,173 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                         .map(|prev| prev.end_byte() == node.start_byte())
                         .unwrap_or(false);
                 if glued_macro {
-                    result = result.trim_end().to_string();
+                    result.truncate(result.trim_end().len());
                 }
-                result += format!("{} ", parenthesized_declarator).as_str();
+                let _ = write!(result, "{} ", parenthesized_declarator);
             },
             "compound_literal_expression" => {
                 let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
-                result += format!("{} ", compound_literal_expression).as_str();
+                let _ = write!(result, "{} ", compound_literal_expression);
             },
             "initializer_list" => {
                 let initializer_list = handle_initializer_list(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 if result.ends_with('=') {
-                    result += format!(" {} ", initializer_list).as_str();
+                    let _ = write!(result, " {} ", initializer_list);
                 } else {
-                    result += format!("{} ", initializer_list).as_str();
+                    let _ = write!(result, "{} ", initializer_list);
                 }
             },
             "function_declarator" => {
                 let function_declarator = handle_function_declarator(ctx, node, src);
-                result += format!("{} ", function_declarator).as_str();
+                let _ = write!(result, "{} ", function_declarator);
             },
             "optional_parameter_declaration" => {
                 let optional_parameter_declaration = lang_node(ctx, node, src);
-                result += format!("{} ", optional_parameter_declaration).as_str();
+                let _ = write!(result, "{} ", optional_parameter_declaration);
             },
             "default_method_clause" => {
                 let default_method_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += &default_method_clause;
             },
             "delete_method_clause" => {
                 let delete_method_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += &delete_method_clause;
             },
             "bitfield_clause" => {
                 let bitfield_clause = handle_bitfield_clause(ctx, node, src);
-                result += format!("{} ", bitfield_clause).as_str();
+                let _ = write!(result, "{} ", bitfield_clause);
             },
             "storage_class_specifier" => {
                 let storage_class_specifier = handle_storage_class_specifier(ctx, node, src);
-                result += format!("{} ", storage_class_specifier).as_str();
+                let _ = write!(result, "{} ", storage_class_specifier);
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);
-                result += format!("{} ", struct_specifier).as_str();
+                let _ = write!(result, "{} ", struct_specifier);
             },
             "union_specifier" => {
                 let union_specifier = handle_union_specifier(ctx, node, src);
-                result += format!("{} ", union_specifier).as_str();
+                let _ = write!(result, "{} ", union_specifier);
             },
             "class_specifier" => {
                 let class_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", class_specifier).as_str();
+                let _ = write!(result, "{} ", class_specifier);
             },
             "enum_specifier" => {
                 let enum_specifier = handle_enum_specifier(ctx, node, src);
-                result += format!("{} ", enum_specifier).as_str();
+                let _ = write!(result, "{} ", enum_specifier);
             },
             "number_literal" => {
                 let number_literal = handle_number_literal(node, src);
-                result += format!("{} ", number_literal).as_str();
+                let _ = write!(result, "{} ", number_literal);
             },
             "char_literal" => {
                 let char_literal = handle_char_literal(node, src);
-                result += format!("{} ", char_literal).as_str();
+                let _ = write!(result, "{} ", char_literal);
             },
             "string_literal" => {
                 let string_literal = handle_string_literal(ctx, node, src);
-                result += format!("{} ", string_literal).as_str();
+                let _ = write!(result, "{} ", string_literal);
             },
             "pointer_expression" => {
                 let pointer_expression = handle_pointer_expression(ctx, node, src);
-                result += format!("{} ", pointer_expression).as_str();
+                let _ = write!(result, "{} ", pointer_expression);
             },
             "call_expression" => {
                 let call_expression = handle_call_expression(ctx, node, src);
-                result += format!("{} ", call_expression).as_str();
+                let _ = write!(result, "{} ", call_expression);
             },
             "cast_expression" => {
                 let cast_expression = handle_cast_expression(ctx, node, src);
-                result += format!("{} ", cast_expression).as_str();
+                let _ = write!(result, "{} ", cast_expression);
             },
             "binary_expression" => {
                 let binary_expression = handle_binary_expression(ctx, node, src);
-                result += format!("{} ", binary_expression).as_str();
+                let _ = write!(result, "{} ", binary_expression);
             },
             "unary_expression" => {
                 let unary_expression = handle_unary_expression(ctx, node, src);
-                result += format!("{} ", unary_expression).as_str();
+                let _ = write!(result, "{} ", unary_expression);
             },
             "conditional_expression" => {
                 let conditional_expression = handle_conditional_expression(ctx, node, src);
-                result += format!("{} ", conditional_expression).as_str();
+                let _ = write!(result, "{} ", conditional_expression);
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
-                result += format!("{} ", parenthesized_expression).as_str();
+                let _ = write!(result, "{} ", parenthesized_expression);
             },
             "sizeof_expression" => {
                 let sizeof_expression = handle_sizeof_expression(ctx, node, src);
-                result += format!("{} ", sizeof_expression).as_str();
+                let _ = write!(result, "{} ", sizeof_expression);
             },
             "alignof_expression" => {
                 let alignof_expression = handle_alignof_expression(ctx, node, src);
-                result += format!("{} ", alignof_expression).as_str();
+                let _ = write!(result, "{} ", alignof_expression);
             },
             "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
                 let expr = lang_node(ctx, node, src);
-                result += format!("{} ", expr).as_str();
+                let _ = write!(result, "{} ", expr);
             },
             "subscript_expression" => {
                 let subscript_expression = handle_subscript_expression(ctx, node, src);
-                result += format!("{} ", subscript_expression).as_str();
+                let _ = write!(result, "{} ", subscript_expression);
             },
             "field_expression" => {
                 let field_expression = handle_field_expression(ctx, node, src);
-                result += format!("{} ", field_expression).as_str();
+                let _ = write!(result, "{} ", field_expression);
             },
             "new_expression" => {
                 let new_expression = lang_node(ctx, node, src);
-                result += format!("{} ", new_expression).as_str();
+                let _ = write!(result, "{} ", new_expression);
             },
             "lambda_expression" => {
                 let lambda_expression = lang_node(ctx, node, src);
-                result += format!("{} ", lambda_expression).as_str();
+                let _ = write!(result, "{} ", lambda_expression);
             },
             "concatenated_string" => {
                 let concatenated_string = handle_concatenated_string(ctx, node, src);
-                result += format!("{} ", concatenated_string).as_str();
+                let _ = write!(result, "{} ", concatenated_string);
             },
             "raw_string_literal" => {
                 let raw_string_literal = handle_raw_string_literal(node, src);
-                result += format!("{} ", raw_string_literal).as_str();
+                let _ = write!(result, "{} ", raw_string_literal);
             },
             "update_expression" => {
                 let update_expression = handle_update_expression(node, src);
-                result += format!("{} ", update_expression).as_str();
+                let _ = write!(result, "{} ", update_expression);
             },
             "dependent_type" => {
                 let dependent_type = lang_node(ctx, node, src);
-                result += format!("{} ", dependent_type).as_str();
+                let _ = write!(result, "{} ", dependent_type);
             },
             "declaration" if !L::IS_CPP => {
                 let declaration = handle_declaration(ctx, node, src);
-                result += format!("{}\n", declaration).as_str();
+                let _ = write!(result, "{}\n", declaration);
             },
             "pure_virtual_clause" => {
                 let pure_virtual_clause = lang_node(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 result += &pure_virtual_clause;
             },
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = handle_attribute(node, src);
-                result += format!("{} ", attribute).as_str();
+                let _ = write!(result, "{} ", attribute);
             },
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = handle_alignas_qualifier(ctx, node, src);
-                result += format!("{} ", alignas).as_str();
+                let _ = write!(result, "{} ", alignas);
             },
             "requires_clause" if L::IS_CPP => {
                 let requires_clause = lang_node(ctx, node, src);
-                result += format!("{} ", requires_clause).as_str();
+                let _ = write!(result, "{} ", requires_clause);
             },
             "macro_type_specifier" if !L::IS_CPP => {
                 let macro_type_specifier = lang_node(ctx, node, src);
-                result += format!("{} ", macro_type_specifier).as_str();
+                let _ = write!(result, "{} ", macro_type_specifier);
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
@@ -5705,7 +5743,7 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                result += format!("{} ", error).as_str();
+                let _ = write!(result, "{} ", error);
             },
             "virtual" => result += "virtual ",
             "inline" => result += "inline ",
@@ -5839,33 +5877,33 @@ pub fn handle_enum_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
         match node.grammar_name() {
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
-                result += format!(" {}", primitive_type).as_str();
+                let _ = write!(result, " {}", primitive_type);
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = handle_sized_type_specifier(ctx, node, src);
-                result += format!(" {}", sized_type_specifier).as_str();
+                let _ = write!(result, " {}", sized_type_specifier);
             },
             ":" => result += " :",
             "enumerator_list" => {
                 let enumerator_list = handle_enumerator_list(ctx, node, src);
-                result = result.trim_end().to_string();
+                result.truncate(result.trim_end().len());
                 if single_line && !enumerator_list.contains("//") && enumerator_list.len() < 80 {
                     let inline_list = enumerator_list
                         .lines()
                         .map(|l| l.trim())
                         .collect::<Vec<&str>>()
                         .join(" ");
-                    result += format!(" {}", inline_list).as_str();
+                    let _ = write!(result, " {}", inline_list);
                 } else {
-                    result += format!("\n{}", enumerator_list).as_str();
+                    let _ = write!(result, "\n{}", enumerator_list);
                 }
             },
             "field_declaration_list" => {
@@ -5874,8 +5912,8 @@ pub fn handle_enum_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
                     result += &field_declaration_list;
                 }
                 else {
-                    result = result.trim_end().to_string();
-                    result += format!("\n{}", field_declaration_list).as_str();
+                    result.truncate(result.trim_end().len());
+                    let _ = write!(result, "\n{}", field_declaration_list);
                 }
             },
             "enum" => result += "enum",
@@ -5893,19 +5931,19 @@ pub fn handle_union_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
         match node.grammar_name() {
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = lang_node(ctx, node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = handle_attribute(node, src);
-                result += format!(" {}", attribute).as_str();
+                let _ = write!(result, " {}", attribute);
             },
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = handle_alignas_qualifier(ctx, node, src);
-                result += format!(" {}", alignas).as_str();
+                let _ = write!(result, " {}", alignas);
             },
             "field_declaration_list" => {
                 let field_declaration_list = handle_field_declaration_list(ctx, node, src);
@@ -5913,8 +5951,8 @@ pub fn handle_union_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                     result += &field_declaration_list;
                 }
                 else {
-                    result = result.trim_end().to_string();
-                    result += format!("\n{}", field_declaration_list).as_str();
+                    result.truncate(result.trim_end().len());
+                    let _ = write!(result, "\n{}", field_declaration_list);
                 }
             },
             "union" => result += "union",
@@ -5931,7 +5969,7 @@ pub fn handle_enumerator_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
         match node.grammar_name() {
             "enumerator" => {
                 let enumerator = handle_enumerator(ctx, node, src);
-                temp += format!("\t{}", enumerator).as_str();
+                let _ = write!(temp, "\t{}", enumerator);
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
@@ -5941,9 +5979,9 @@ pub fn handle_enumerator_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                             .trim_start_matches(utils::COMMENT_OFFSET_SENTINEL)
                             .trim_start_matches(utils::COMMENT_COL0_SENTINEL);
                         if clean.trim_start().starts_with("/*") && utils::has_code_after_on_line(node.end_byte(), src) {
-                            temp += format!("{}{}", gap, clean).as_str();
+                            let _ = write!(temp, "{}{}", gap, clean);
                         } else {
-                            temp += format!("{}{}", gap, clean).as_str();
+                            let _ = write!(temp, "{}{}", gap, clean);
                             parts.push(Cow::from(temp));
                             temp = String::new();
                         }
@@ -6244,7 +6282,7 @@ pub fn handle_preproc_ifdef<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 if !temp.is_empty() {
-                    temp += format!(" {}", comment).as_str();
+                    let _ = write!(temp, " {}", comment);
                     parts.push(Cow::from(temp));
                     temp = String::new();
                 } else {
@@ -6473,7 +6511,7 @@ pub fn handle_preproc_if<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 if !temp.is_empty() {
-                    temp += format!(" {}", comment).as_str();
+                    let _ = write!(temp, " {}", comment);
                     parts.push(Cow::from(temp));
                     temp = String::new();
                 } else {
@@ -6934,6 +6972,10 @@ pub fn handle_do_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 let expression_statement = handle_expression_statement(ctx, node, src);
                 result += &expression_statement;
             },
+            "attributed_statement" => {
+                let attributed_statement = handle_attributed_statement(ctx, node, src);
+                result += &attributed_statement;
+            },
             _ => println!("You shouldn't be here (cpp do_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
@@ -6945,7 +6987,7 @@ pub fn handle_inner_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str)
 }
 
 pub fn handle_parameter_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "(" => result += "(",
@@ -6961,22 +7003,22 @@ pub fn handle_parameter_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             },
             "parameter_declaration" => {
                 let mut parameter_declaration = handle_parameter_declaration(ctx, node, src);
-                parameter_declaration = utils::remove_pointer_spaces(&parameter_declaration);
+                parameter_declaration = utils::remove_pointer_spaces_owned(parameter_declaration);
                 if L::IS_CPP {
-                    parameter_declaration = utils::remove_reference_spaces(&parameter_declaration);
+                    parameter_declaration = utils::remove_reference_spaces_owned(parameter_declaration);
                 }
                 result += &parameter_declaration;
             },
             "optional_parameter_declaration" => {
-                let mut optional_parameter_declaration = lang_node(ctx, node, src);
-                optional_parameter_declaration = utils::remove_pointer_spaces(&optional_parameter_declaration);
-                optional_parameter_declaration = utils::remove_reference_spaces(&optional_parameter_declaration);
+                let mut optional_parameter_declaration = lang_node(ctx, node, src).into_owned();
+                optional_parameter_declaration = utils::remove_pointer_spaces_owned(optional_parameter_declaration);
+                optional_parameter_declaration = utils::remove_reference_spaces_owned(optional_parameter_declaration);
                 result += &optional_parameter_declaration;
             },
             "variadic_parameter_declaration" => {
-                let mut variadic_parameter_declaration = lang_node(ctx, node, src);
-                variadic_parameter_declaration = utils::remove_pointer_spaces(&variadic_parameter_declaration);
-                variadic_parameter_declaration = utils::remove_reference_spaces(&variadic_parameter_declaration);
+                let mut variadic_parameter_declaration = lang_node(ctx, node, src).into_owned();
+                variadic_parameter_declaration = utils::remove_pointer_spaces_owned(variadic_parameter_declaration);
+                variadic_parameter_declaration = utils::remove_reference_spaces_owned(variadic_parameter_declaration);
                 result += &variadic_parameter_declaration;
             },
             "variadic_parameter" => {
@@ -7000,10 +7042,10 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "field_designator" => result += handle_field_designator(ctx, node, src).as_str(),
             "subscript_designator" => result += handle_subscript_designator(ctx, node, src).as_str(),
             "identifier" => result += handle_identifier(ctx, node, src),
-            "qualified_identifier" => result += lang_node(ctx, node, src).as_str(),
+            "qualified_identifier" => result += &lang_node(ctx, node, src),
             "number_literal" => result += handle_number_literal(node, src),
             "char_literal" => result += handle_char_literal(node, src),
-            "string_literal" => result += handle_string_literal(ctx, node, src).as_str(),
+            "string_literal" => result += &handle_string_literal(ctx, node, src),
             "concatenated_string" => result += handle_concatenated_string(ctx, node, src).as_str(),
             "binary_expression" => result += handle_binary_expression(ctx, node, src).as_str(),
             "unary_expression" => result += handle_unary_expression(ctx, node, src).as_str(),
@@ -7017,14 +7059,14 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "sizeof_expression" => result += handle_sizeof_expression(ctx, node, src).as_str(),
             "alignof_expression" => result += handle_alignof_expression(ctx, node, src).as_str(),
             "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
-                result += lang_node(ctx, node, src).as_str();
+                result += &lang_node(ctx, node, src);
             },
             "initializer_list" => result += handle_initializer_list(ctx, node, src).as_str(),
             "compound_literal_expression" => result += handle_compound_literal_expression(ctx, node, src).as_str(),
             "raw_string_literal" => result += handle_raw_string_literal(node, src),
-            "lambda_expression" => result += lang_node(ctx, node, src).as_str(),
-            "template_function" => result += lang_node(ctx, node, src).as_str(),
-            "new_expression" => result += lang_node(ctx, node, src).as_str(),
+            "lambda_expression" => result += &lang_node(ctx, node, src),
+            "template_function" => result += &lang_node(ctx, node, src),
+            "new_expression" => result += &lang_node(ctx, node, src),
             "ERROR" => result += handle_error(ctx, node, src).as_str(),
             "null" => result += ctx.handle_null(node, src),
             "this" => result += "this",
@@ -7209,7 +7251,7 @@ pub fn handle_abstract_function_declarator<L: AstLang>(ctx: &L, root: Node, src:
             },
             "noexcept" => parts.push(Cow::Owned(handle_noexcept(ctx, node, src))),
             "ref_qualifier" | "requires_clause" if L::IS_CPP => {
-                parts.push(Cow::Owned(lang_node(ctx, node, src)));
+                parts.push(lang_node(ctx, node, src));
             },
             "mutable" => parts.push(Cow::Borrowed("mutable")),
             "constexpr" => parts.push(Cow::Borrowed("constexpr")),
@@ -7282,7 +7324,7 @@ pub fn handle_preproc_defined<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             ")" => result += ")",
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             _ => println!("You shouldn't be here (cpp preproc_defined): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -7436,7 +7478,7 @@ pub fn handle_preproc_elif<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 if !temp.is_empty() {
-                    temp += format!(" {}", comment).as_str();
+                    let _ = write!(temp, " {}", comment);
                     parts.push(Cow::from(temp));
                     temp = String::new();
                 } else {
@@ -7459,7 +7501,7 @@ pub fn handle_preproc_elif<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
 }
 
 pub fn handle_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
     let mut pending_incomplete_decl = false;
     let mut skip_until_byte: usize = 0;
     for node in root.children(&mut root.walk()) {
@@ -7658,7 +7700,7 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             "if_statement" => stmt = handle_if_statement(ctx, node, src),
             "switch_statement" => stmt = handle_switch_statement(ctx, node, src),
             "for_statement" => stmt = handle_for_statement(ctx, node, src),
-            "for_range_loop" => stmt = lang_node(ctx, node, src),
+            "for_range_loop" => stmt = lang_node(ctx, node, src).into_owned(),
             "while_statement" => stmt = handle_while_statement(ctx, node, src),
             "do_statement" => stmt = handle_do_statement(ctx, node, src),
             "compound_statement" => stmt = handle_inner_compound_statement(ctx, node, src),
@@ -7669,8 +7711,8 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             "labeled_statement" => stmt = handle_labeled_statement(ctx, node, src),
             "function_definition" => stmt = handle_block_function_definition(ctx, node, src),
             "attributed_statement" => stmt = handle_attributed_statement(ctx, node, src),
-            "throw_statement" => stmt = lang_node(ctx, node, src),
-            "try_statement" => stmt = lang_node(ctx, node, src),
+            "throw_statement" => stmt = lang_node(ctx, node, src).into_owned(),
+            "try_statement" => stmt = lang_node(ctx, node, src).into_owned(),
             ";" => {
                 if !stmt.ends_with(';') {
                     stmt += ";";
@@ -7692,38 +7734,38 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
     }
 }
 
-pub fn try_handle_common_expr<L: AstLang>(ctx: &L, node: Node, src: &str) -> Option<String> {
+pub fn try_handle_common_expr<'a, L: AstLang>(ctx: &L, node: Node, src: &'a str) -> Option<Cow<'a, str>> {
     match node.grammar_name() {
         "identifier" | "field_identifier" | "type_identifier" => {
-            Some(handle_identifier(ctx, node, src).to_string())
+            Some(Cow::Borrowed(handle_identifier(ctx, node, src)))
         },
-        "number_literal" => Some(handle_number_literal(node, src).to_string()),
-        "char_literal" => Some(handle_char_literal(node, src).to_string()),
+        "number_literal" => Some(Cow::Borrowed(handle_number_literal(node, src))),
+        "char_literal" => Some(Cow::Borrowed(handle_char_literal(node, src))),
         "string_literal" => Some(handle_string_literal(ctx, node, src)),
-        "concatenated_string" => Some(handle_concatenated_string(ctx, node, src)),
-        "raw_string_literal" => Some(handle_raw_string_literal(node, src).to_string()),
-        "true" => Some("true".to_string()),
-        "false" => Some("false".to_string()),
-        "this" => Some("this".to_string()),
-        "null" => Some(ctx.handle_null(node, src).to_string()),
-        "binary_expression" => Some(handle_binary_expression(ctx, node, src)),
-        "unary_expression" => Some(handle_unary_expression(ctx, node, src)),
+        "concatenated_string" => Some(Cow::Owned(handle_concatenated_string(ctx, node, src))),
+        "raw_string_literal" => Some(Cow::Borrowed(handle_raw_string_literal(node, src))),
+        "true" => Some(Cow::Borrowed("true")),
+        "false" => Some(Cow::Borrowed("false")),
+        "this" => Some(Cow::Borrowed("this")),
+        "null" => Some(Cow::Borrowed(ctx.handle_null(node, src))),
+        "binary_expression" => Some(Cow::Owned(handle_binary_expression(ctx, node, src))),
+        "unary_expression" => Some(Cow::Owned(handle_unary_expression(ctx, node, src))),
         "update_expression" => Some(handle_update_expression(node, src)),
-        "call_expression" => Some(handle_call_expression(ctx, node, src)),
-        "field_expression" => Some(handle_field_expression(ctx, node, src)),
-        "subscript_expression" => Some(handle_subscript_expression(ctx, node, src)),
-        "pointer_expression" => Some(handle_pointer_expression(ctx, node, src)),
-        "parenthesized_expression" => Some(handle_parenthesized_expression(ctx, node, src)),
-        "cast_expression" => Some(handle_cast_expression(ctx, node, src)),
-        "conditional_expression" => Some(handle_conditional_expression(ctx, node, src)),
-        "assignment_expression" => Some(handle_assignment_expression(ctx, node, src)),
-        "comma_expression" => Some(handle_comma_expression(ctx, node, src)),
-        "sizeof_expression" => Some(handle_sizeof_expression(ctx, node, src)),
-        "alignof_expression" => Some(handle_alignof_expression(ctx, node, src)),
-        "offsetof_expression" => Some(handle_offsetof_expression(ctx, node, src)),
-        "compound_literal_expression" => Some(handle_compound_literal_expression(ctx, node, src)),
-        "initializer_list" => Some(handle_initializer_list(ctx, node, src)),
-        "preproc_defined" => Some(handle_preproc_defined(ctx, node, src)),
+        "call_expression" => Some(Cow::Owned(handle_call_expression(ctx, node, src))),
+        "field_expression" => Some(Cow::Owned(handle_field_expression(ctx, node, src))),
+        "subscript_expression" => Some(Cow::Owned(handle_subscript_expression(ctx, node, src))),
+        "pointer_expression" => Some(Cow::Owned(handle_pointer_expression(ctx, node, src))),
+        "parenthesized_expression" => Some(Cow::Owned(handle_parenthesized_expression(ctx, node, src))),
+        "cast_expression" => Some(Cow::Owned(handle_cast_expression(ctx, node, src))),
+        "conditional_expression" => Some(Cow::Owned(handle_conditional_expression(ctx, node, src))),
+        "assignment_expression" => Some(Cow::Owned(handle_assignment_expression(ctx, node, src))),
+        "comma_expression" => Some(Cow::Owned(handle_comma_expression(ctx, node, src))),
+        "sizeof_expression" => Some(Cow::Owned(handle_sizeof_expression(ctx, node, src))),
+        "alignof_expression" => Some(Cow::Owned(handle_alignof_expression(ctx, node, src))),
+        "offsetof_expression" => Some(Cow::Owned(handle_offsetof_expression(ctx, node, src))),
+        "compound_literal_expression" => Some(Cow::Owned(handle_compound_literal_expression(ctx, node, src))),
+        "initializer_list" => Some(Cow::Owned(handle_initializer_list(ctx, node, src))),
+        "preproc_defined" => Some(Cow::Owned(handle_preproc_defined(ctx, node, src))),
         "qualified_identifier"
         | "template_type"
         | "template_function"
@@ -7736,8 +7778,8 @@ pub fn try_handle_common_expr<L: AstLang>(ctx: &L, node: Node, src: &str) -> Opt
         | "requires_expression"
         | "parameter_pack_expansion"
         | "generic_expression"
-        | "decltype" => ctx.dispatch_node(node, src).map(|c| c.into_owned()),
-        "ERROR" => Some(handle_error(ctx, node, src)),
+        | "decltype" => ctx.dispatch_node(node, src),
+        "ERROR" => Some(Cow::Owned(handle_error(ctx, node, src))),
         _ => None,
     }
 }

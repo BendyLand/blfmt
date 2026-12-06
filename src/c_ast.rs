@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt::Write;
 use tree_sitter::{Node, Tree};
 use crate::{ast, c_format, utils};
 
@@ -29,7 +30,7 @@ impl ast::AstLang for CAst {
 
 pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String {
     let root = ast_tree.root_node();
-    let mut result = String::new();
+    let mut result = String::with_capacity(src.len() + src.len() / 8 + 64);
     let mut last_group_kind = "";
     let mut pending_incomplete_decl = false;
     let mut skip_until_byte: usize = 0;
@@ -42,18 +43,18 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 pending_incomplete_decl = false;
                 if last_group_kind != "preproc_include" { result += "\n"; }
                 let preproc_include = ast::handle_preproc_include(child, src);
-                result += format!("{}\n", preproc_include).as_str();
+                let _ = write!(result, "{}\n", preproc_include);
                 last_group_kind = "preproc_include";
             },
             "declaration" => {
                 let missing_semi = ast::node_has_missing_semicolon(child);
                 let mut declaration = ast::handle_declaration(&CTX, child, src);
-                if declaration.contains("*") { declaration = utils::remove_pointer_spaces(&declaration); }
+                if declaration.contains(" *") { declaration = utils::remove_pointer_spaces_owned(declaration); }
                 if pending_incomplete_decl {
                     utils::merge_incomplete_decl_into_result(&mut result, &declaration);
                 } else {
                     if last_group_kind.contains("preproc") { result += "\n"; }
-                    result += format!("{}\n", declaration).as_str();
+                    let _ = write!(result, "{}\n", declaration);
                 }
                 pending_incomplete_decl = missing_semi;
                 last_group_kind = "declaration";
@@ -62,7 +63,7 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 pending_incomplete_decl = false;
                 if last_group_kind != "function_definition" { result += "\n"; }
                 let function_definition = ast::handle_function_definition(&CTX, child, src);
-                result += format!("{}\n\n", function_definition).as_str();
+                let _ = write!(result, "{}\n\n", function_definition);
                 last_group_kind = "function_definition";
             },
             "expression_statement" => {
@@ -72,24 +73,24 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                     utils::merge_incomplete_decl_into_result(&mut result, &expression_statement);
                     pending_incomplete_decl = missing_semi;
                 } else {
-                    result += format!("{}\n\n", expression_statement).as_str();
+                    let _ = write!(result, "{}\n\n", expression_statement);
                     pending_incomplete_decl = missing_semi;
                     last_group_kind = "expression_statement";
                 }
             },
             "compound_statement" => {
                 let compound_statement = ast::handle_compound_statement(&CTX, child, src);
-                result += format!("{}\n\n", compound_statement).as_str();
+                let _ = write!(result, "{}\n\n", compound_statement);
                 last_group_kind = "compound_statement";
             },
             "if_statement" => {
                 let if_statement = ast::handle_if_statement(&CTX, child, src);
-                result += format!("{}\n\n", if_statement).as_str();
+                let _ = write!(result, "{}\n\n", if_statement);
                 last_group_kind = "if_statement";
             },
             "switch_statement" => {
                 let switch_statement = ast::handle_switch_statement(&CTX, child, src);
-                result += format!("{}\n\n", switch_statement).as_str();
+                let _ = write!(result, "{}\n\n", switch_statement);
                 last_group_kind = "switch_statement";
             },
             "continue_statement" => {
@@ -104,7 +105,7 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
             },
             "return_statement" => {
                 let return_statement = ast::handle_return_statement(&CTX, child, src);
-                result += format!("{}\n\n", return_statement).as_str();
+                let _ = write!(result, "{}\n\n", return_statement);
                 last_group_kind = "return_statement";
             },
             "comment" => {
@@ -115,34 +116,34 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                     if last_group_kind == "declaration" || last_group_kind == "preproc_include" {
                         result += "\n";
                     }
-                    result += format!("{}\n", comment).as_str();
+                    let _ = write!(result, "{}\n", comment);
                     last_group_kind = "comment";
                 }
             },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, child, src);
-                result += format!("{}\n\n", error).as_str();
+                let _ = write!(result, "{}\n\n", error);
                 last_group_kind = "ERROR";
             },
             "type_definition" => {
                 if last_group_kind.contains("preproc") { result += "\n"; }
                 let type_definition = ast::handle_type_definition(&CTX, child, src);
-                result += format!("{}\n\n", type_definition).as_str();
+                let _ = write!(result, "{}\n\n", type_definition);
                 last_group_kind = "type_definition";
             },
             "struct_specifier" => {
                 let struct_specifier = ast::handle_struct_specifier(&CTX, child, src);
-                result += format!("{};\n\n", struct_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", struct_specifier.trim_end());
                 last_group_kind = "struct_specifier";
             },
             "union_specifier" => {
                 let union_specifier = ast::handle_union_specifier(&CTX, child, src);
-                result += format!("{};\n\n", union_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", union_specifier.trim_end());
                 last_group_kind = "union_specifier";
             },
             "enum_specifier" => {
                 let enum_specifier = ast::handle_enum_specifier(&CTX, child, src);
-                result += format!("{};\n\n", enum_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", enum_specifier.trim_end());
                 last_group_kind = "enum_specifier";
             },
             "preproc_def" => {
@@ -155,22 +156,22 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 }
                 let (preproc_def, end_b) = utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
-                result += format!("{}\n", preproc_def).as_str();
+                let _ = write!(result, "{}\n", preproc_def);
                 last_group_kind = "preproc_def";
             },
             "preproc_ifdef" => {
                 let preproc_ifdef = ast::handle_preproc_ifdef(&CTX, child, src);
-                result += format!("{}\n\n", preproc_ifdef).as_str();
+                let _ = write!(result, "{}\n\n", preproc_ifdef);
                 last_group_kind = "preproc_ifdef";
             },
             "preproc_if" => {
                 let preproc_if = ast::handle_preproc_if(&CTX, child, src);
-                result += format!("{}\n\n", preproc_if).as_str();
+                let _ = write!(result, "{}\n\n", preproc_if);
                 last_group_kind = "preproc_if";
             },
             "preproc_elif" => {
                 let preproc_elif = ast::handle_preproc_elif(&CTX, child, src);
-                result += format!("{}\n\n", preproc_elif).as_str();
+                let _ = write!(result, "{}\n\n", preproc_elif);
                 last_group_kind = "preproc_elif";
             },
             "preproc_function_def" => {
@@ -183,22 +184,22 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 }
                 let (preproc_function_def, end_b) = utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
-                result += format!("{}\n", preproc_function_def).as_str();
+                let _ = write!(result, "{}\n", preproc_function_def);
                 last_group_kind = "preproc_function_def";
             },
             "preproc_call" => {
                 let preproc_call = ast::handle_preproc_call(&CTX, child, src);
-                result += format!("{}\n\n", preproc_call).as_str();
+                let _ = write!(result, "{}\n\n", preproc_call);
                 last_group_kind = "preproc_call";
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = ast::handle_sized_type_specifier(&CTX, child, src);
-                result += format!("{}\n\n", sized_type_specifier).as_str();
+                let _ = write!(result, "{}\n\n", sized_type_specifier);
                 last_group_kind = "sized_type_specifier";
             },
             "declaration_list" => {
                 let declaration_list = ast::handle_declaration_list(&CTX, child, src);
-                result += format!("{}\n\n", declaration_list).as_str();
+                let _ = write!(result, "{}\n\n", declaration_list);
                 last_group_kind = "declaration_list";
             },
             "macro_type_specifier" => {
@@ -207,37 +208,37 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                     result += "\n";
                 }
                 let macro_type_specifier = handle_macro_type_specifier(child, src);
-                result += format!("{}\n\n", macro_type_specifier).as_str();
+                let _ = write!(result, "{}\n\n", macro_type_specifier);
                 last_group_kind = "macro_type_specifier";
             },
             "for_statement" => {
                 let for_statement = ast::handle_for_statement(&CTX, child, src);
-                result += format!("{}\n\n", for_statement).as_str();
+                let _ = write!(result, "{}\n\n", for_statement);
                 last_group_kind = "for_statement";
             },
             "while_statement" => {
                 let while_statement = ast::handle_while_statement(&CTX, child, src);
-                result += format!("{}\n\n", while_statement).as_str();
+                let _ = write!(result, "{}\n\n", while_statement);
                 last_group_kind = "while_statement";
             },
             "do_statement" => {
                 let do_statement = ast::handle_do_statement(&CTX, child, src);
-                result += format!("{}\n\n", do_statement).as_str();
+                let _ = write!(result, "{}\n\n", do_statement);
                 last_group_kind = "do_statement";
             },
             "labeled_statement" => {
                 let labeled_statement = ast::handle_labeled_statement(&CTX, child, src);
-                result += format!("{}\n", labeled_statement).as_str();
+                let _ = write!(result, "{}\n", labeled_statement);
                 last_group_kind = "labeled_statement";
             },
             "attributed_statement" => {
                 let attributed_statement = ast::handle_attributed_statement(&CTX, child, src);
-                result += format!("{}\n", attributed_statement).as_str();
+                let _ = write!(result, "{}\n", attributed_statement);
                 last_group_kind = "attributed_statement";
             },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
-                result += format!("{}\n\n", preproc_else).as_str();
+                let _ = write!(result, "{}\n\n", preproc_else);
                 last_group_kind = "preproc_else";
             },
             ";" => (), // handled in functions above
@@ -265,7 +266,7 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
             "," => result += ", ",
             "type_descriptor" => result += ast::handle_type_descriptor(&CTX, node, src).as_str(),
             "number_literal" => result += ast::handle_number_literal(node, src),
-            "string_literal" => result += ast::handle_string_literal(&CTX, node, src).as_str(),
+            "string_literal" => result += &ast::handle_string_literal(&CTX, node, src),
             "binary_expression" => result += ast::handle_binary_expression(&CTX, node, src).as_str(),
             "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
             "ERROR" => {
@@ -295,7 +296,7 @@ fn handle_generic_expression(root: Node, src: &str) -> String {
             "default" => result += "default",
             "type_descriptor" => {
                 let td = ast::handle_type_descriptor(&CTX, node, src);
-                result += utils::remove_pointer_spaces(&td).as_str();
+                result += utils::remove_pointer_spaces_owned(td).as_str();
             },
             "generic_association" => {
                 result += handle_generic_expression(node, src).as_str();

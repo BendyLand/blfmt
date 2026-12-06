@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt::Write;
 use tree_sitter::{Node, Tree};
 use crate::{ast, cpp_format, utils};
 
@@ -51,7 +52,7 @@ impl ast::AstLang for CppAst {
             "placeholder_type_specifier" => Some(Cow::Owned(handle_placeholder_type_specifier(node, src))),
             "pointer_type_declarator" => Some(Cow::Owned(handle_pointer_type_declarator(node, src))),
             "pure_virtual_clause" => Some(Cow::Owned(handle_pure_virtual_clause(node, src))),
-            "qualified_identifier" => Some(Cow::Owned(handle_qualified_identifier(node, src))),
+            "qualified_identifier" => Some(handle_qualified_identifier(node, src)),
             "ref_qualifier" => Some(Cow::Borrowed(handle_ref_qualifier(node, src))),
             "reference_declarator" => Some(Cow::Owned(handle_reference_declarator(node, src))),
             "requires_clause" => Some(Cow::Owned(handle_requires_clause(node, src))),
@@ -142,13 +143,13 @@ impl ast::AstLang for CppAst {
                 *temp += handle_ref_qualifier(subnode, src);
             },
             "requires_clause" => {
-                *temp += format!(" {}", handle_requires_clause(subnode, src)).as_str();
+                let _ = write!(temp, " {}", handle_requires_clause(subnode, src));
             },
             "reference_declarator" => {
                 *temp += &handle_reference_declarator(subnode, src);
             },
             "trailing_return_type" => {
-                *temp += format!(" {}", handle_trailing_return_type(subnode, src)).as_str();
+                let _ = write!(temp, " {}", handle_trailing_return_type(subnode, src));
             },
             "type_descriptor" => {
                 *temp += &ast::handle_type_descriptor(&CTX, subnode, src);
@@ -164,11 +165,11 @@ impl ast::AstLang for CppAst {
             },
             "variadic_parameter_declaration" => {
                 let s = handle_variadic_parameter_declaration(subnode, src);
-                *temp += &utils::remove_pointer_spaces(&s);
+                *temp += &utils::remove_pointer_spaces_owned(s);
             },
             "optional_parameter_declaration" => {
                 let s = handle_optional_parameter_declaration(subnode, src);
-                *temp += &utils::remove_pointer_spaces(&s);
+                *temp += &utils::remove_pointer_spaces_owned(s);
             },
             "qualified_identifier" => {
                 *temp += &handle_qualified_identifier(subnode, src);
@@ -195,7 +196,7 @@ impl ast::AstLang for CppAst {
                 *temp += "template ";
             },
             "attribute_specifier" | "attribute_declaration" | "ms_call_modifier" => {
-                *temp += format!("{} ", subnode.utf8_text(src.as_bytes()).unwrap_or("").trim()).as_str();
+                let _ = write!(temp, "{} ", subnode.utf8_text(src.as_bytes()).unwrap_or("").trim());
             },
             "..." => {
                 if temp.ends_with(' ') || temp.ends_with('(') {
@@ -212,7 +213,7 @@ impl ast::AstLang for CppAst {
 
 pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String {
     let root = ast_tree.root_node();
-    let mut result = String::new();
+    let mut result = String::with_capacity(src.len() + src.len() / 8 + 64);
     let mut last_group_kind: &str = "";
     let mut pending_incomplete_decl = false;
     let mut skip_until_byte: usize = 0;
@@ -225,7 +226,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 pending_incomplete_decl = false;
                 if !last_group_kind.contains("preproc") { result += "\n"; }
                 let preproc_include = ast::handle_preproc_include(child, src);
-                result += format!("{}\n", preproc_include).as_str();
+                let _ = write!(result, "{}\n", preproc_include);
                 last_group_kind = "preproc_include";
             },
             "declaration" => {
@@ -248,7 +249,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                     utils::merge_incomplete_decl_into_result(&mut result, &declaration);
                 } else {
                     if last_group_kind.contains("preproc") { result += "\n"; }
-                    result += format!("{}\n", declaration).as_str();
+                    let _ = write!(result, "{}\n", declaration);
                 }
                 pending_incomplete_decl = missing_semi;
                 last_group_kind = "declaration";
@@ -262,7 +263,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 };
                 if should_add_space { result += "\n"; }
                 let function_definition = ast::handle_function_definition(&CTX, child, src);
-                result += format!("{}\n\n", function_definition).as_str();
+                let _ = write!(result, "{}\n\n", function_definition);
                 last_group_kind = "function_definition";
             },
             "expression_statement" => {
@@ -285,24 +286,24 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                     utils::merge_incomplete_decl_into_result(&mut result, &expression_statement);
                     pending_incomplete_decl = missing_semi;
                 } else {
-                    result += format!("{}\n\n", expression_statement).as_str();
+                    let _ = write!(result, "{}\n\n", expression_statement);
                     pending_incomplete_decl = missing_semi;
                     last_group_kind = "expression_statement";
                 }
             },
             "compound_statement" => {
                 let compound_statement = ast::handle_compound_statement(&CTX, child, src);
-                result += format!("{}\n\n", compound_statement).as_str();
+                let _ = write!(result, "{}\n\n", compound_statement);
                 last_group_kind = "compound_statement";
             },
             "if_statement" => {
                 let if_statement = ast::handle_if_statement(&CTX, child, src);
-                result += format!("{}\n\n", if_statement).as_str();
+                let _ = write!(result, "{}\n\n", if_statement);
                 last_group_kind = "if_statement";
             },
             "switch_statement" => {
                 let switch_statement = ast::handle_switch_statement(&CTX, child, src);
-                result += format!("{}\n\n", switch_statement).as_str();
+                let _ = write!(result, "{}\n\n", switch_statement);
                 last_group_kind = "switch_statement";
             },
             "continue_statement" => {
@@ -317,7 +318,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
             },
             "return_statement" => {
                 let return_statement = ast::handle_return_statement(&CTX, child, src);
-                result += format!("{}\n\n", return_statement).as_str();
+                let _ = write!(result, "{}\n\n", return_statement);
                 last_group_kind = "return_statement";
             },
             "comment" => {
@@ -326,31 +327,31 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                     utils::append_comment_to_result(&mut result, &comment, child.start_byte(), src, "", "\n", true);
                 } else {
                     if last_group_kind.contains("preproc") { result += "\n"; }
-                    result += format!("{}\n", comment).as_str();
+                    let _ = write!(result, "{}\n", comment);
                     last_group_kind = "comment";
                 }
             },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, child, src);
-                result += format!("{}\n\n", error).as_str();
+                let _ = write!(result, "{}\n\n", error);
                 last_group_kind = "ERROR";
             },
             "type_definition" => {
                 if last_group_kind.contains("preproc") { result += "\n"; }
                 let type_definition = ast::handle_type_definition(&CTX, child, src);
-                result += format!("{}\n\n", type_definition).as_str();
+                let _ = write!(result, "{}\n\n", type_definition);
                 last_group_kind = "type_definition";
             },
             "struct_specifier" => {
                 if last_group_kind.contains("preproc") { result += "\n"; }
                 let struct_specifier = ast::handle_struct_specifier(&CTX, child, src);
-                result += format!("{};\n\n", struct_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", struct_specifier.trim_end());
                 last_group_kind = "struct_specifier";
             },
             "union_specifier" => {
                 if last_group_kind.contains("preproc") { result += "\n"; }
                 let union_specifier = ast::handle_union_specifier(&CTX, child, src);
-                result += format!("{};\n\n", union_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", union_specifier.trim_end());
                 last_group_kind = "union_specifier";
             },
             "preproc_def" => {
@@ -362,25 +363,25 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 }
                 let (preproc_def, end_b) = utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
-                result += format!("{}\n", preproc_def).as_str();
+                let _ = write!(result, "{}\n", preproc_def);
                 last_group_kind = "preproc_def";
             },
             "preproc_ifdef" => {
                 if !last_group_kind.contains("preproc") { result += "\n"; }
                 let preproc_ifdef = ast::handle_preproc_ifdef(&CTX, child, src);
-                result += format!("{}\n\n", preproc_ifdef).as_str();
+                let _ = write!(result, "{}\n\n", preproc_ifdef);
                 last_group_kind = "preproc_ifdef";
             },
             "preproc_if" => {
                 if !last_group_kind.contains("preproc") { result += "\n"; }
                 let preproc_if = ast::handle_preproc_if(&CTX, child, src);
-                result += format!("{}\n\n", preproc_if).as_str();
+                let _ = write!(result, "{}\n\n", preproc_if);
                 last_group_kind = "preproc_if";
             },
             "preproc_elif" => {
                 if !last_group_kind.contains("preproc") { result += "\n"; }
                 let preproc_elif = ast::handle_preproc_elif(&CTX, child, src);
-                result += format!("{}\n\n", preproc_elif).as_str();
+                let _ = write!(result, "{}\n\n", preproc_elif);
                 last_group_kind = "preproc_elif";
             },
             "preproc_function_def" => {
@@ -392,7 +393,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 }
                 let (preproc_function_def, end_b) = utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
-                result += format!("{}\n", preproc_function_def).as_str();
+                let _ = write!(result, "{}\n", preproc_function_def);
                 last_group_kind = "preproc_function_def";
             },
             "preproc_call" => {
@@ -400,144 +401,144 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                     result += "\n";
                 }
                 let preproc_call = ast::handle_preproc_call(&CTX, child, src);
-                result += format!("{}\n\n", preproc_call).as_str();
+                let _ = write!(result, "{}\n\n", preproc_call);
                 last_group_kind = "preproc_call";
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = ast::handle_sized_type_specifier(&CTX, child, src);
-                result += format!("{}\n\n", sized_type_specifier).as_str();
+                let _ = write!(result, "{}\n\n", sized_type_specifier);
                 last_group_kind = "sized_type_specifier";
             },
             "using_declaration" => {
                 let using_declaration = handle_using_declaration(child, src);
                 if last_group_kind != "using_declaration" { result += "\n"; }
-                result += format!("{}\n", using_declaration).as_str();
+                let _ = write!(result, "{}\n", using_declaration);
                 last_group_kind = "using_declaration";
             },
             "enum_specifier" => {
                 let enum_specifier = ast::handle_enum_specifier(&CTX, child, src);
                 if last_group_kind.contains("preproc") { result += "\n"; }
-                result += format!("{};\n\n", enum_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", enum_specifier.trim_end());
                 last_group_kind = "enum_specifier";
             },
             "class_specifier" => {
                 let class_specifier = handle_class_specifier(child, src);
                 if last_group_kind.contains("preproc") { result += "\n"; }
-                result += format!("{};\n\n", class_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};\n\n", class_specifier.trim_end());
                 last_group_kind = "class_specifier";
             },
             "template_declaration" => {
                 if last_group_kind.contains("preproc") { result += "\n"; }
                 let template_declaration = handle_template_declaration(child, src);
-                result += format!("{}\n\n", template_declaration).as_str();
+                let _ = write!(result, "{}\n\n", template_declaration);
                 last_group_kind = "template_declaration";
             },
             "template_instantiation" => {
                 let template_instantiation = handle_template_instantiation(child, src);
-                result += format!("{}\n", template_instantiation).as_str();
+                let _ = write!(result, "{}\n", template_instantiation);
                 last_group_kind = "template_instantiation";
             },
             "linkage_specification" => {
                 let linkage_specification = handle_linkage_specification(child, src);
-                result += format!("{}\n\n", linkage_specification).as_str();
+                let _ = write!(result, "{}\n\n", linkage_specification);
                 last_group_kind = "linkage_specification";
             },
             "friend_declaration" => {
                 let friend_declaration = handle_friend_declaration(child, src);
-                result += format!("{}\n", friend_declaration).as_str();
+                let _ = write!(result, "{}\n", friend_declaration);
                 last_group_kind = "friend_declaration";
             },
             "namespace_alias_definition" => {
                 if last_group_kind != "namespace_alias_definition" { result += "\n"; }
                 let namespace_alias_definition = handle_namespace_alias_definition(child, src);
-                result += format!("{}\n\n", namespace_alias_definition).as_str();
+                let _ = write!(result, "{}\n\n", namespace_alias_definition);
                 last_group_kind = "namespace_alias_definition";
             },
             "namespace_definition" => {
                 if last_group_kind != "namespace_definition" && last_group_kind != "comment" { result += "\n"; }
                 let namespace_definition = handle_namespace_definition(child, src);
-                result += format!("{}\n\n", namespace_definition).as_str();
+                let _ = write!(result, "{}\n\n", namespace_definition);
                 last_group_kind = "namespace_definition";
             },
             "alias_declaration" => {
                 if last_group_kind != "alias_declaration" { result += "\n"; }
                 let alias_declaration = handle_alias_declaration(child, src);
-                result += format!("{}\n\n", alias_declaration).as_str();
+                let _ = write!(result, "{}\n\n", alias_declaration);
                 last_group_kind = "alias_declaration";
             },
             "concept_definition" => {
                 if last_group_kind != "concept_definition" { result += "\n"; }
                 let concept_definition = handle_concept_definition(child, src);
-                result += format!("{}\n\n", concept_definition).as_str();
+                let _ = write!(result, "{}\n\n", concept_definition);
                 last_group_kind = "concept_definition";
             },
             "static_assert_declaration" => {
                 if last_group_kind != "static_assert_declaration" { result += "\n"; }
                 let static_assert_declaration = handle_static_assert_declaration(child, src);
-                result += format!("{}\n\n", static_assert_declaration).as_str();
+                let _ = write!(result, "{}\n\n", static_assert_declaration);
                 last_group_kind = "static_assert_declaration";
             },
             "namespace" => {
                 if last_group_kind != "namespace" { result += "\n"; }
                 let namespace = handle_namespace(child, src);
-                result += format!("{}\n\n", namespace).as_str();
+                let _ = write!(result, "{}\n\n", namespace);
                 last_group_kind = "namespace";
             },
             "identifier" => {
                 if result.ends_with("#ifdef ") || result.ends_with("#ifndef ") || result.ends_with("#if ") {
                     let identifier = ast::handle_identifier(&CTX, child, src);
-                    result += format!("{}\n", identifier).as_str();
+                    let _ = write!(result, "{}\n", identifier);
                 } else {
                     if last_group_kind != "identifier" { result += "\n"; }
                     let identifier = ast::handle_identifier(&CTX, child, src);
-                    result += format!("{}\n\n", identifier).as_str();
+                    let _ = write!(result, "{}\n\n", identifier);
                 }
                 last_group_kind = "identifier";
             },
             "function_declarator" => {
                 if last_group_kind != "function_declarator" { result += "\n"; }
                 let function_declarator = ast::handle_function_declarator(&CTX, child, src);
-                result += format!("{}\n\n", function_declarator).as_str();
+                let _ = write!(result, "{}\n\n", function_declarator);
                 last_group_kind = "function_declarator";
             },
             "for_statement" => {
                 let for_statement = ast::handle_for_statement(&CTX, child, src);
-                result += format!("{}\n\n", for_statement).as_str();
+                let _ = write!(result, "{}\n\n", for_statement);
                 last_group_kind = "for_statement";
             },
             "for_range_loop" => {
                 let for_range_loop = handle_for_range_loop(child, src);
-                result += format!("{}\n\n", for_range_loop).as_str();
+                let _ = write!(result, "{}\n\n", for_range_loop);
                 last_group_kind = "for_range_loop";
             },
             "while_statement" => {
                 let while_statement = ast::handle_while_statement(&CTX, child, src);
-                result += format!("{}\n\n", while_statement).as_str();
+                let _ = write!(result, "{}\n\n", while_statement);
                 last_group_kind = "while_statement";
             },
             "do_statement" => {
                 let do_statement = ast::handle_do_statement(&CTX, child, src);
-                result += format!("{}\n\n", do_statement).as_str();
+                let _ = write!(result, "{}\n\n", do_statement);
                 last_group_kind = "do_statement";
             },
             "labeled_statement" => {
                 let labeled_statement = ast::handle_labeled_statement(&CTX, child, src);
-                result += format!("{}\n", labeled_statement).as_str();
+                let _ = write!(result, "{}\n", labeled_statement);
                 last_group_kind = "labeled_statement";
             },
             "attributed_statement" => {
                 let attributed_statement = ast::handle_attributed_statement(&CTX, child, src);
-                result += format!("{}\n", attributed_statement).as_str();
+                let _ = write!(result, "{}\n", attributed_statement);
                 last_group_kind = "attributed_statement";
             },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
-                result += format!("{}\n\n", preproc_else).as_str();
+                let _ = write!(result, "{}\n\n", preproc_else);
                 last_group_kind = "preproc_else";
             },
             "primitive_type" => {
                 let primitive_type = ast::handle_primitive_type(child, src);
-                result += format!("{} ", primitive_type).as_str();
+                let _ = write!(result, "{} ", primitive_type);
                 last_group_kind = "primitive_type";
             },
             "template" => {
@@ -547,27 +548,27 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
             },
             "template_parameter_list" => {
                 let tpl = handle_template_parameter_list(child, src);
-                result += format!("{}\n", tpl).as_str();
+                let _ = write!(result, "{}\n", tpl);
                 last_group_kind = "template_parameter_list";
             },
             "condition_clause" => {
                 let cc = handle_condition_clause(child, src);
-                result += format!("{}\n", cc).as_str();
+                let _ = write!(result, "{}\n", cc);
                 last_group_kind = "condition_clause";
             },
             "else_clause" => {
                 let ec = ast::handle_else_clause(&CTX, child, src);
-                result += format!("{}\n\n", ec).as_str();
+                let _ = write!(result, "{}\n\n", ec);
                 last_group_kind = "else_clause";
             },
             "string_literal" => {
                 let sl = ast::handle_string_literal(&CTX, child, src);
-                result += format!("{}\n", sl).as_str();
+                let _ = write!(result, "{}\n", sl);
                 last_group_kind = "string_literal";
             },
             "preproc_defined" => {
                 let pd = ast::handle_preproc_defined(&CTX, child, src);
-                result += format!("{}\n", pd).as_str();
+                let _ = write!(result, "{}\n", pd);
                 last_group_kind = "preproc_defined";
             },
             "#ifdef" => {
@@ -682,7 +683,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             },
             "binary_expression" => {
                 let binary_expression = ast::handle_binary_expression(&CTX, node, src);
-                if !reached_compound { temp += format!(" {}", binary_expression).as_str(); }
+                if !reached_compound { let _ = write!(temp, " {}", binary_expression); }
                 else { vec.push(Cow::from(binary_expression)); }
             },
             "declaration" => {
@@ -696,63 +697,63 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             },
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
-                temp += format!("{} ", identifier).as_str();
+                let _ = write!(temp, "{} ", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = handle_qualified_identifier(node, src);
-                temp += format!("{} ", qualified_identifier).as_str();
+                let _ = write!(temp, "{} ", qualified_identifier);
             },
             "primitive_type" => {
                 let primitive_type = ast::handle_primitive_type(node, src);
-                temp += format!("{} ", primitive_type).as_str();
+                let _ = write!(temp, "{} ", primitive_type);
             },
             "template_type" => {
                 let template_type = handle_template_type(node, src);
-                temp += format!("{} ", template_type).as_str();
+                let _ = write!(temp, "{} ", template_type);
             },
             "field_expression" => {
                 let field_expression = ast::handle_field_expression(&CTX, node, src);
-                temp += format!("{} ", field_expression).as_str();
+                let _ = write!(temp, "{} ", field_expression);
             },
             "reference_declarator" => {
                 let reference_declarator = handle_reference_declarator(node, src);
-                temp += format!("{} ", reference_declarator).as_str();
+                let _ = write!(temp, "{} ", reference_declarator);
             },
             "type_qualifier" => {
                 let type_qualifier = ast::handle_type_qualifier(&CTX, node, src);
-                temp += format!("{} ", type_qualifier).as_str();
+                let _ = write!(temp, "{} ", type_qualifier);
             },
             "call_expression" => {
                 let call_expression = ast::handle_call_expression(&CTX, node, src);
-                temp += format!("{} ", call_expression).as_str();
+                let _ = write!(temp, "{} ", call_expression);
             },
             "pointer_declarator" => {
                 let pointer_declarator = ast::handle_pointer_declarator(&CTX, node, src);
-                temp += format!("{} ", pointer_declarator).as_str();
+                let _ = write!(temp, "{} ", pointer_declarator);
             },
             "structured_binding_declarator" => {
                 let structured_binding_declarator = handle_structured_binding_declarator(node, src);
-                temp += format!("{} ", structured_binding_declarator).as_str();
+                let _ = write!(temp, "{} ", structured_binding_declarator);
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = ast::handle_sized_type_specifier(&CTX, node, src);
-                temp += format!("{} ", sized_type_specifier).as_str();
+                let _ = write!(temp, "{} ", sized_type_specifier);
             },
             "pointer_expression" => {
                 let pointer_expression = ast::handle_pointer_expression(&CTX, node, src);
-                temp += format!("{} ", pointer_expression).as_str();
+                let _ = write!(temp, "{} ", pointer_expression);
             },
             "subscript_expression" => {
                 let subscript_expression = ast::handle_subscript_expression(&CTX, node, src);
-                temp += format!("{} ", subscript_expression).as_str();
+                let _ = write!(temp, "{} ", subscript_expression);
             },
             "unary_expression" => {
                 let unary_expression = ast::handle_unary_expression(&CTX, node, src);
-                temp += format!("{} ", unary_expression).as_str();
+                let _ = write!(temp, "{} ", unary_expression);
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = ast::handle_parenthesized_expression(&CTX, node, src);
-                temp += format!("{} ", parenthesized_expression).as_str();
+                let _ = write!(temp, "{} ", parenthesized_expression);
             },
             "return_statement" => {
                 let return_statement = ast::handle_return_statement(&CTX, node, src);
@@ -775,7 +776,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             "initializer_list" => {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 if !reached_compound {
-                    temp += format!("{} ", initializer_list).as_str();
+                    let _ = write!(temp, "{} ", initializer_list);
                 } else {
                     vec.push(Cow::from(initializer_list));
                 }
@@ -807,7 +808,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
                 if !reached_compound {
-                    temp += format!("{} ", error).as_str();
+                    let _ = write!(temp, "{} ", error);
                 } else {
                     vec.push(Cow::from(error));
                 }
@@ -818,7 +819,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             "(" => temp += "(",
             ")" => {
                 reached_compound = true;
-                temp = temp.trim_end().to_string();
+                temp.truncate(temp.trim_end().len());
                 temp += ")";
                 temp = utils::remove_pointer_spaces(&temp);
                 temp = utils::remove_reference_spaces(&temp);
@@ -859,8 +860,14 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
     return result;
 }
 
-fn handle_qualified_identifier(root: Node, src: &str) -> String {
-    let mut result = String::new();
+fn handle_qualified_identifier<'a>(root: Node, src: &'a str) -> Cow<'a, str> {
+    if !root.has_error() {
+        let raw = root.utf8_text(src.as_bytes()).unwrap_or("");
+        if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':') {
+            return Cow::Borrowed(raw);
+        }
+    }
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()));
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -930,7 +937,7 @@ fn handle_qualified_identifier(root: Node, src: &str) -> String {
             _ => println!("You shouldn't be here (cpp qualified_identifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    return result;
+    Cow::Owned(result)
 }
 
 fn handle_template_type(root: Node, src: &str) -> String {
@@ -1429,36 +1436,36 @@ fn handle_class_specifier(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = handle_qualified_identifier(node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "template_type" => {
                 let template_type = handle_template_type(node, src);
-                result += format!(" {}", template_type).as_str();
+                let _ = write!(result, " {}", template_type);
             },
             "virtual_specifier" => {
                 let virtual_specifier = handle_virtual_specifier(node, src);
-                result += format!(" {}", virtual_specifier).as_str();
+                let _ = write!(result, " {}", virtual_specifier);
             },
             "base_class_clause" => {
                 let base_class_clause = handle_base_class_clause(node, src);
-                result += format!(" {}", base_class_clause).as_str();
+                let _ = write!(result, " {}", base_class_clause);
             },
             "attribute_specifier" | "attribute_declaration" => {
                 let attribute = ast::handle_attribute(node, src);
-                result += format!(" {}", attribute).as_str();
+                let _ = write!(result, " {}", attribute);
             },
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = ast::handle_alignas_qualifier(&CTX, node, src);
-                result += format!(" {}", alignas).as_str();
+                let _ = write!(result, " {}", alignas);
             },
             "field_declaration_list" => {
                 let field_declaration_list = ast::handle_field_declaration_list(&CTX, node, src);
-                result = result.trim_end().to_string();
-                result += format!("\n{}", field_declaration_list).as_str();
+                result.truncate(result.trim_end().len());
+                let _ = write!(result, "\n{}", field_declaration_list);
             },
             "class" => result += "class",
             _ => println!("You shouldn't be here (cpp class_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -1473,7 +1480,7 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "template_parameter_list" => {
                 let template_parameter_list = handle_template_parameter_list(node, src);
-                result += format!("{} ", template_parameter_list).as_str();
+                let _ = write!(result, "{} ", template_parameter_list);
             },
             "function_definition" => {
                 let function_definition = ast::handle_function_definition(&CTX, node, src);
@@ -1489,11 +1496,11 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
             },
             "struct_specifier" => {
                 let struct_specifier = ast::handle_struct_specifier(&CTX, node, src);
-                result += format!("{};", struct_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};", struct_specifier.trim_end());
             },
             "class_specifier" => {
                 let class_specifier = handle_class_specifier(node, src);
-                result += format!("{};", class_specifier.trim_end()).as_str();
+                let _ = write!(result, "{};", class_specifier.trim_end());
             },
             "alias_declaration" => {
                 let alias_declaration = handle_alias_declaration(node, src);
@@ -1517,7 +1524,7 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
             },
             "requires_clause" => {
                 let requires_clause = handle_requires_clause(node, src);
-                result += format!("{} ", requires_clause).as_str();
+                let _ = write!(result, "{} ", requires_clause);
             },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
@@ -1834,7 +1841,7 @@ fn handle_new_expression(root: Node, src: &str) -> String {
             },
             "placement_argument_list" => {
                 let argument_list = ast::handle_argument_list(&CTX, node, src);
-                result += format!("{} ", argument_list).as_str();
+                let _ = write!(result, "{} ", argument_list);
             },
             "argument_list" => {
                 let argument_list = ast::handle_argument_list(&CTX, node, src);
@@ -1964,15 +1971,15 @@ fn handle_placeholder_type_specifier(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
-                result += format!("{} ", identifier).as_str();
+                let _ = write!(result, "{} ", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = handle_qualified_identifier(node, src);
-                result += format!("{} ", qualified_identifier).as_str();
+                let _ = write!(result, "{} ", qualified_identifier);
             },
             "template_type" => {
                 let template_type = handle_template_type(node, src);
-                result += format!("{} ", template_type).as_str();
+                let _ = write!(result, "{} ", template_type);
             },
             "decltype" => {
                 let decltype = handle_decltype(node, src);
@@ -2153,7 +2160,7 @@ fn handle_decltype(root: Node, src: &str) -> String {
                 result += &handle_requires_expression(node, src);
             },
             "identifier" => result += ast::handle_identifier(&CTX, node, src),
-            "qualified_identifier" => result += handle_qualified_identifier(node, src).as_str(),
+            "qualified_identifier" => result += &handle_qualified_identifier(node, src),
             "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
             "field_expression" => result += ast::handle_field_expression(&CTX, node, src).as_str(),
             "binary_expression" => result += ast::handle_binary_expression(&CTX, node, src).as_str(),
@@ -2248,11 +2255,11 @@ fn handle_pointer_type_declarator(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = handle_qualified_identifier(node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "pointer_type_declarator" => {
                 let inner = handle_pointer_type_declarator(node, src);
@@ -2260,23 +2267,23 @@ fn handle_pointer_type_declarator(root: Node, src: &str) -> String {
             },
             "function_declarator" => {
                 let function_declarator = ast::handle_function_declarator(&CTX, node, src);
-                result += format!(" {}", function_declarator).as_str();
+                let _ = write!(result, " {}", function_declarator);
             },
             "parenthesized_declarator" => {
                 let parenthesized_declarator = ast::handle_parenthesized_declarator(&CTX, node, src);
-                result += format!(" {}", parenthesized_declarator).as_str();
+                let _ = write!(result, " {}", parenthesized_declarator);
             },
             "type_qualifier" => {
                 let type_qualifier = ast::handle_type_qualifier(&CTX, node, src);
-                result += format!(" {}", type_qualifier).as_str();
+                let _ = write!(result, " {}", type_qualifier);
             },
             "ms_pointer_modifier" => {
                 let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
-                result += format!(" {}", modifier).as_str();
+                let _ = write!(result, " {}", modifier);
             },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
-                result += format!(" {}", error).as_str();
+                let _ = write!(result, " {}", error);
             },
             "*" => result += "*",
             _ => println!("You shouldn't be here (cpp pointer_type_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -2286,18 +2293,18 @@ fn handle_pointer_type_declarator(root: Node, src: &str) -> String {
 }
 
 fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
-    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
-            "identifier" => parts.push(Cow::from(ast::handle_identifier(&CTX, node, src).to_string())),
-            "qualified_identifier" => parts.push(Cow::from(handle_qualified_identifier(node, src))),
-            "primitive_type" => parts.push(Cow::from(ast::handle_primitive_type(node, src).to_string())),
+            "identifier" => parts.push(Cow::Borrowed(ast::handle_identifier(&CTX, node, src))),
+            "qualified_identifier" => parts.push(handle_qualified_identifier(node, src)),
+            "primitive_type" => parts.push(Cow::Borrowed(ast::handle_primitive_type(node, src))),
             "sized_type_specifier" => parts.push(Cow::from(ast::handle_sized_type_specifier(&CTX, node, src))),
             "struct_specifier" => parts.push(Cow::from(ast::handle_struct_specifier(&CTX, node, src))),
             "enum_specifier" => parts.push(Cow::from(ast::handle_enum_specifier(&CTX, node, src))),
-            "number_literal" => parts.push(Cow::from(ast::handle_number_literal(node, src).to_string())),
-            "char_literal" => parts.push(Cow::from(ast::handle_char_literal(node, src).to_string())),
-            "type_qualifier" => parts.push(Cow::from(ast::handle_type_qualifier(&CTX, node, src).to_string())),
+            "number_literal" => parts.push(Cow::Borrowed(ast::handle_number_literal(node, src))),
+            "char_literal" => parts.push(Cow::Borrowed(ast::handle_char_literal(node, src))),
+            "type_qualifier" => parts.push(Cow::Borrowed(ast::handle_type_qualifier(&CTX, node, src))),
             "template_type" => parts.push(Cow::from(handle_template_type(node, src))),
             "dependent_type" => parts.push(Cow::from(handle_dependent_type(node, src))),
             "reference_declarator" => parts.push(Cow::from(handle_reference_declarator(node, src))),
@@ -2327,6 +2334,7 @@ fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
             "user_defined_literal" => parts.push(Cow::Borrowed(handle_user_defined_literal(node, src))),
             "requires_expression" => parts.push(Cow::from(handle_requires_expression(node, src))),
             "parenthesized_expression" => parts.push(Cow::from(ast::handle_parenthesized_expression(&CTX, node, src))),
+            "attribute_specifier" | "attribute_declaration" => parts.push(Cow::Borrowed(ast::handle_attribute(node, src))),
             "null" => parts.push(Cow::from(handle_null(node, src).to_string())),
             "this" => parts.push(Cow::Borrowed("this")),
             "ERROR" => parts.push(Cow::from(ast::handle_error(&CTX, node, src))),
@@ -2337,8 +2345,8 @@ fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
         }
     }
     let mut result = parts.join(" ");
-    result = utils::remove_unnecessary_spaces(&result);
-    result = utils::remove_reference_spaces(&result);
+    result = utils::remove_unnecessary_spaces_owned(result);
+    result = utils::remove_reference_spaces_owned(result);
     return result;
 }
 
@@ -2484,7 +2492,7 @@ fn handle_linkage_specification(root: Node, src: &str) -> String {
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "extern" => result += "extern ",
-            "string_literal" => result += format!("{} ", ast::handle_string_literal(&CTX, node, src)).as_str(),
+            "string_literal" => { let _ = write!(result, "{} ", ast::handle_string_literal(&CTX, node, src)); },
             "declaration_list" => {
                 let declaration_list = ast::handle_declaration_list(&CTX, node, src);
                 result += &declaration_list;
@@ -2506,13 +2514,13 @@ fn handle_delete_expression(root: Node, src: &str) -> String {
             "delete" => result += "delete",
             "[" => result += "[",
             "]" => result += "]",
-            "identifier" => result += format!(" {}", ast::handle_identifier(&CTX, node, src)).as_str(),
-            "qualified_identifier" => result += format!(" {}", handle_qualified_identifier(node, src)).as_str(),
-            "field_expression" => result += format!(" {}", ast::handle_field_expression(&CTX, node, src)).as_str(),
-            "subscript_expression" => result += format!(" {}", ast::handle_subscript_expression(&CTX, node, src)).as_str(),
-            "pointer_expression" => result += format!(" {}", ast::handle_pointer_expression(&CTX, node, src)).as_str(),
-            "call_expression" => result += format!(" {}", ast::handle_call_expression(&CTX, node, src)).as_str(),
-            "parenthesized_expression" => result += format!(" {}", ast::handle_parenthesized_expression(&CTX, node, src)).as_str(),
+            "identifier" => { let _ = write!(result, " {}", ast::handle_identifier(&CTX, node, src)); },
+            "qualified_identifier" => { let _ = write!(result, " {}", handle_qualified_identifier(node, src)); },
+            "field_expression" => { let _ = write!(result, " {}", ast::handle_field_expression(&CTX, node, src)); },
+            "subscript_expression" => { let _ = write!(result, " {}", ast::handle_subscript_expression(&CTX, node, src)); },
+            "pointer_expression" => { let _ = write!(result, " {}", ast::handle_pointer_expression(&CTX, node, src)); },
+            "call_expression" => { let _ = write!(result, " {}", ast::handle_call_expression(&CTX, node, src)); },
+            "parenthesized_expression" => { let _ = write!(result, " {}", ast::handle_parenthesized_expression(&CTX, node, src)); },
             "this" => result += " this",
             _ => println!("You shouldn't be here (cpp delete_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -2546,23 +2554,23 @@ fn handle_operator_cast(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
-                result += format!(" {}", identifier).as_str();
+                let _ = write!(result, " {}", identifier);
             },
             "qualified_identifier" => {
                 let qualified_identifier = handle_qualified_identifier(node, src);
-                result += format!(" {}", qualified_identifier).as_str();
+                let _ = write!(result, " {}", qualified_identifier);
             },
             "primitive_type" => {
                 let primitive_type = ast::handle_primitive_type(node, src);
-                result += format!(" {}", primitive_type).as_str();
+                let _ = write!(result, " {}", primitive_type);
             },
             "template_type" => {
                 let template_type = handle_template_type(node, src);
-                result += format!(" {}", template_type).as_str();
+                let _ = write!(result, " {}", template_type);
             },
             "type_qualifier" => {
                 let type_qualifier = ast::handle_type_qualifier(&CTX, node, src);
-                result += format!(" {}", type_qualifier).as_str();
+                let _ = write!(result, " {}", type_qualifier);
             },
             "abstract_pointer_declarator" => {
                 let abstract_pointer_declarator = ast::handle_abstract_pointer_declarator(&CTX, node, src);
@@ -2577,7 +2585,7 @@ fn handle_operator_cast(root: Node, src: &str) -> String {
                 if abstract_function_declarator.starts_with('(') {
                     result += &abstract_function_declarator;
                 } else {
-                    result += format!(" {}", abstract_function_declarator).as_str();
+                    let _ = write!(result, " {}", abstract_function_declarator);
                 }
             },
             "operator" => result += "operator",
@@ -2615,7 +2623,7 @@ fn handle_dependent_type(root: Node, src: &str) -> String {
             "typename" => result += "typename ",
             "template" => result += "template ",
             "identifier" | "type_identifier" => result += ast::handle_identifier(&CTX, node, src),
-            "qualified_identifier" => result += handle_qualified_identifier(node, src).as_str(),
+            "qualified_identifier" => result += &handle_qualified_identifier(node, src),
             "template_type" => result += handle_template_type(node, src).as_str(),
             "dependent_type" => result += handle_dependent_type(node, src).as_str(),
             _ => println!("You shouldn't be here (cpp dependent_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -2685,7 +2693,7 @@ fn handle_fold_expression(root: Node, src: &str) -> String {
             },
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
-                    inner.push(expr);
+                    inner.push(expr.into_owned());
                 } else {
                     println!(
                         "You shouldn't be here (cpp fold_expression): {}: {}\n",
@@ -2702,18 +2710,18 @@ fn handle_fold_expression(root: Node, src: &str) -> String {
 }
 
 fn handle_concept_definition(root: Node, src: &str) -> String {
-    let mut parts = Vec::<String>::new();
+    let mut parts = Vec::<Cow<'_, str>>::new();
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
-            "concept" => parts.push("concept".to_string()),
-            "identifier" => parts.push(ast::handle_identifier(&CTX, node, src).to_string()),
-            "=" => parts.push("=".to_string()),
+            "concept" => parts.push(Cow::Borrowed("concept")),
+            "identifier" => parts.push(Cow::Borrowed(ast::handle_identifier(&CTX, node, src))),
+            "=" => parts.push(Cow::Borrowed("=")),
             ";" => {},
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     parts.push(expr);
                 } else {
-                    parts.push(node.utf8_text(src.as_bytes()).unwrap_or("").trim().to_string());
+                    parts.push(Cow::Borrowed(node.utf8_text(src.as_bytes()).unwrap_or("").trim()));
                 }
             },
         }
@@ -2722,15 +2730,15 @@ fn handle_concept_definition(root: Node, src: &str) -> String {
 }
 
 fn handle_requires_clause(root: Node, src: &str) -> String {
-    let mut parts = Vec::<String>::new();
+    let mut parts = Vec::<Cow<'_, str>>::new();
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
-            "requires" => parts.push("requires".to_string()),
+            "requires" => parts.push(Cow::Borrowed("requires")),
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     parts.push(expr);
                 } else {
-                    parts.push(node.utf8_text(src.as_bytes()).unwrap_or("").trim().to_string());
+                    parts.push(Cow::Borrowed(node.utf8_text(src.as_bytes()).unwrap_or("").trim()));
                 }
             },
         }

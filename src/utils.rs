@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fs, fs::File, io::Write, io::Error};
+use std::{borrow::Cow, fs, fs::File, io::Write, io::Error, sync::OnceLock};
 use regex::Regex;
 use crate::options::{self, TxtOpts};
 use std::ops::{Bound, RangeBounds};
@@ -795,8 +795,9 @@ fn format_to_stroustrup(file: &mut String) {
 }
 
 pub fn tidy_up_loose_ends(file: &mut String, style: Style) {
-    let ensured: Vec<Cow<'_, str>> = {
-        let mut out = Vec::new();
+    let ensured: Option<String> = {
+        let mut out = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
+        let mut any_changed = file.contains('\r');
         let mut raw_end: Option<String> = None;
         for line in file.lines() {
             if let Some(ref end_pat) = raw_end {
@@ -812,14 +813,26 @@ pub fn tidy_up_loose_ends(file: &mut String, style: Style) {
                 continue;
             }
             if line.contains(',') && !line.contains("R\"") {
-                out.push(Cow::Owned(ensure_space_after_char(line, ',')));
+                let c = ensure_space_after_char_cow(line, ',');
+                if matches!(c, Cow::Owned(_)) {
+                    any_changed = true;
+                }
+                out.push(c);
             } else {
                 out.push(Cow::Borrowed(line));
             }
         }
-        out
+        if any_changed {
+            Some(out.join("\n"))
+        } else {
+            None
+        }
     };
-    *file = ensured.join("\n");
+    if let Some(s) = ensured {
+        *file = s;
+    } else if file.ends_with('\n') {
+        file.pop();
+    }
     remove_blank_lines_from_blocks(file);
     ensure_no_consecutive_blank_lines(file);
     ensure_proper_doc_comment_spacing(file);
@@ -2010,28 +2023,40 @@ fn find_next_doc_comment(remaining_lines: &[&str]) -> i32 {
     -1
 }
 
+fn doc_comment_fn_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(\w+\s+)+\w+\(.*\)\s*;?\s*$").unwrap())
+}
+
 fn ensure_proper_doc_comment_spacing(file: &mut String) {
+    if !file.contains("*/") {
+        return;
+    }
     let updated = {
         let lines: Vec<&str> = file.trim().lines().collect();
         let mut result: Vec<&str> = Vec::with_capacity(lines.len());
-        let mut pattern: Option<Regex> = None;
+        let mut changed = false;
         for (i, &line) in lines.iter().enumerate() {
             if i > 0 && i + 1 < lines.len() && line.trim().is_empty() && line_is_doc_comment(lines[i - 1]) {
-                let pat = pattern.get_or_insert_with(|| {
-                    Regex::new("^(\\w*\\s*)*\\w+\\s+\\w+\\(.*\\)\\s*;?\\s*$").unwrap()
-                });
-                if line_is_function_def(lines[i + 1], pat) {
+                if line_is_function_def(lines[i + 1], doc_comment_fn_regex()) {
+                    changed = true;
                     continue;
                 }
             }
             result.push(line);
         }
-        let joined = result.join("\n");
-        let mut out = joined.trim_end().to_string();
-        out.push('\n');
-        out
+        if !changed {
+            None
+        } else {
+            let mut out = result.join("\n");
+            out.truncate(out.trim_end().len());
+            out.push('\n');
+            Some(out)
+        }
     };
-    *file = updated;
+    if let Some(s) = updated {
+        *file = s;
+    }
 }
 
 fn ends_with_overloaded_operator_token(s: &str) -> bool {
@@ -2054,13 +2079,51 @@ fn ends_with_overloaded_operator_token(s: &str) -> bool {
         })
 }
 
-pub fn ensure_space_after_char(line: &str, target: char) -> String {
+fn may_need_space_after_ascii(line: &str, target: u8) -> bool {
+    let bytes = line.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    for i in 0..bytes.len() - 1 {
+        if bytes[i] == target {
+            let next = bytes[i + 1];
+            if next != b' ' && next != target && next != b'=' && !(target == b'=' && next == b']') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn ensure_space_after_char_cow<'a>(line: &'a str, target: char) -> Cow<'a, str> {
+    if target.is_ascii() && !may_need_space_after_ascii(line, target as u8) {
+        return Cow::Borrowed(line);
+    }
     let trimmed = line_trimmed_for_comment_check(line);
     if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#') {
-        return line.to_string();
+        return Cow::Borrowed(line);
     }
+    Cow::Owned(ensure_space_after_char_inner(line, target))
+}
+
+pub fn ensure_space_after_char_owned(line: String, target: char) -> String {
+    if target.is_ascii() && !may_need_space_after_ascii(&line, target as u8) {
+        return line;
+    }
+    let trimmed = line_trimmed_for_comment_check(&line);
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#') {
+        return line;
+    }
+    ensure_space_after_char_inner(&line, target)
+}
+
+pub fn ensure_space_after_char(line: &str, target: char) -> String {
+    ensure_space_after_char_cow(line, target).into_owned()
+}
+
+fn ensure_space_after_char_inner(line: &str, target: char) -> String {
     let chars: Vec<char> = line.chars().collect();
-    let mut result = String::new();
+    let mut result = String::with_capacity(line.len() + 4);
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
@@ -4359,7 +4422,10 @@ pub fn close_empty_curly_brace_blocks(file: &mut String) {
 }
 
 pub fn sort_include_groups(file: &str) -> String {
-    let mut result: Vec<&str> = Vec::new();
+    if !file.contains("#include") {
+        return file.trim_end_matches('\n').to_string();
+    }
+    let mut result: Vec<&str> = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
     let mut temp_group: Vec<&str> = Vec::new();
     for line in file.lines() {
         if line.trim_start().starts_with("#include") {
@@ -4401,7 +4467,9 @@ fn sort_includes(includes: &mut [&str]) {
 }
 
 pub fn add_all_leading_tabs(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
+    let nl_count = text.bytes().filter(|&b| b == b'\n').count();
+    let mut out = String::with_capacity(text.len() + nl_count + 1);
+    let may_have_raw = text.contains("R\"");
     let mut raw_end: Option<String> = None;
     for (idx, line) in text.split('\n').enumerate() {
         if idx > 0 {
@@ -4416,8 +4484,10 @@ pub fn add_all_leading_tabs(text: &str) -> String {
         }
         out.push('\t');
         out.push_str(line);
-        if let Some(end_pat) = find_raw_string_end_delim(line) {
-            raw_end = Some(end_pat);
+        if may_have_raw {
+            if let Some(end_pat) = find_raw_string_end_delim(line) {
+                raw_end = Some(end_pat);
+            }
         }
     }
     out
@@ -4441,8 +4511,11 @@ fn last_word(s: &str) -> &str {
 }
 
 pub fn fix_stars(file: &str) -> String {
+    if !file.contains('*') {
+        return file.to_string();
+    }
     let has_trailing_newline = file.ends_with('\n');
-    let mut parts: Vec<Cow<'_, str>> = Vec::new();
+    let mut parts: Vec<Cow<'_, str>> = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
     let mut in_block_comment = false;
     let mut raw_end: Option<String> = None;
 
@@ -4669,7 +4742,17 @@ pub fn remove_dereference_spaces(line: &str) -> String {
     return result;
 }
 
+pub fn remove_pointer_spaces_owned(line: String) -> String {
+    if !line.contains(" *") {
+        return line;
+    }
+    remove_pointer_spaces(&line)
+}
+
 pub fn remove_pointer_spaces(line: &str) -> String {
+    if !line.contains(" *") {
+        return line.to_string();
+    }
     if line.contains('\n') {
         let mut out = Vec::<Cow<'_, str>>::new();
         let mut raw_end: Option<String> = None;
@@ -4788,7 +4871,17 @@ pub fn switch_pointer_spaces(line: &str) -> String {
     return remove_pointer_spaces(line);
 }
 
+pub fn remove_reference_spaces_owned(line: String) -> String {
+    if !line.contains(" &") {
+        return line;
+    }
+    remove_reference_spaces(&line)
+}
+
 pub fn remove_reference_spaces(line: &str) -> String {
+    if !line.contains(" &") {
+        return line.to_string();
+    }
     if line.contains('\n') {
         let mut seen_eq = false;
         let mut raw_end: Option<String> = None;
@@ -4956,7 +5049,37 @@ pub fn remove_object_constructor_space(line: &str) -> String {
     line.to_string()
 }
 
+fn may_have_unnecessary_spaces_single(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes[0].is_ascii_whitespace() || bytes[bytes.len() - 1].is_ascii_whitespace() {
+        return true;
+    }
+    for w in bytes.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a == b' ' && matches!(b, b')' | b']' | b' ' | b',' | b';' | b'[') {
+            return true;
+        }
+        if b == b' ' && matches!(a, b'(' | b'[' | b'!') {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn remove_unnecessary_spaces_owned(line: String) -> String {
+    if !line.contains('\n') && !may_have_unnecessary_spaces_single(&line) {
+        return line;
+    }
+    remove_unnecessary_spaces(&line)
+}
+
 pub fn remove_unnecessary_spaces(line: &str) -> String {
+    if !line.contains('\n') && !may_have_unnecessary_spaces_single(line) {
+        return line.to_string();
+    }
     if line.contains('\n') {
         let mut out = Vec::<String>::new();
         let mut raw_end: Option<String> = None;
@@ -5025,10 +5148,13 @@ pub fn remove_unnecessary_spaces(line: &str) -> String {
 }
 
 fn remove_unnecessary_spaces_single(line: &str) -> String {
+    if !may_have_unnecessary_spaces_single(line) {
+        return line.to_string();
+    }
     let leading_tokens = ['(', '[', ' ', '!'];
     let ending_tokens = [')', ']', ' ', ',', ';'];
     let chars: Vec<char> = line.chars().collect();
-    let mut result = String::new();
+    let mut result = String::with_capacity(line.len());
     let mut skip = false;
     let mut in_string = false;
     let mut in_char = false;
@@ -5129,7 +5255,11 @@ fn remove_unnecessary_spaces_single(line: &str) -> String {
         result.push(c);
         i += 1;
     }
-    return result.trim().to_string();
+    if result.starts_with(' ') || result.starts_with('\t') {
+        return result.trim().to_string();
+    }
+    result.truncate(result.trim_end().len());
+    result
 }
 
 pub fn remove_double_spaces(line: &str) -> String {
@@ -5170,7 +5300,8 @@ pub fn count_leading_chars(src: &str, target: char) -> usize {
 }
 
 pub fn sanitize(input: &str) -> String {
-    let allowed_chars = Regex::new(r"[a-zA-Z0-9.\-_\+\=/\s]+").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let allowed_chars = RE.get_or_init(|| Regex::new(r"[a-zA-Z0-9.\-_\+\=/\s]+").unwrap());
     let captures = allowed_chars.captures(input).unwrap();
     captures.get(0).unwrap().as_str().to_string()
 }
