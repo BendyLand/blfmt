@@ -914,19 +914,7 @@ fn handle_qualified_identifier(root: Node, src: &str) -> String {
             },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
-                if result.chars().last().map(|c| c.is_ascii_alphanumeric() || c == '_').unwrap_or(false)
-                    && error.chars().next().map(|c| c.is_ascii_alphanumeric() || c == '_').unwrap_or(false)
-                {
-                    result.push(' ');
-                }
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             "typename" => result += "typename ",
             "template" => result += "template ",

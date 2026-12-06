@@ -15,19 +15,21 @@ TARGETS=()
 
 usage() {
 	cat <<'EOF'
-Usage: ./check_fmt.sh [options] [suite_or_file ...]
+Usage: ./check_fmt.sh [options] [target ...]
 
 Runs blfmt against C/C++ files in tests/, compares the formatted output against
 the original reference files in safe/ using unified diff, prints a status table,
 and writes the overview + full diffs to a report file.
 
 Targets:
-  todo | easy | adv | long  Run only the specified test suite(s) (default: todo easy adv)
-  path/to/file              Run on specific file(s), e.g. tests/todo/commands.c
+  (none)                    Run on all C/C++ files in safe/ (excluding safe/long/ if other files exist)
+  all | .                   Run on every C/C++ file under safe/ (including safe/long/)
+  <subdir>                  Run on all C/C++ files under safe/<subdir>/
+  <path/to/file>            Run on specific file(s), e.g. one.cc or tests/one.cc
 
 Options:
   -o, --output <file>     Output report path (default: diffs_fmt.diff)
-  -b, --build             Rebuild ./blfmt with cargo before running
+  -b, --build             Rebuild release ./blfmt with cargo before running
   -s, --style <style>     Pass style to blfmt (stroustrup, allman, knr)
   -w, --write             Keep formatted output written in tests/ files
   -r, --restore           Restore tests/ C/C++ files from safe/ and exit
@@ -51,7 +53,7 @@ restore_all_from_safe() {
 			cp "$safe_file" "tests/$rel"
 			count=$((count + 1))
 		fi
-	done < <(find safe -type f -print0 | sort -z)
+	done < <(find safe -type f -not -name '.*' -print0 | sort -z)
 	echo "Restored $count C/C++ files in tests/ from safe/."
 }
 
@@ -106,40 +108,68 @@ if [[ "$RESTORE_ONLY" -eq 1 ]]; then
 fi
 
 if [[ "$DO_BUILD" -eq 1 || ! -x "$BIN" ]]; then
-	echo "Building blfmt..."
-	cargo build
-	cp target/debug/blfmt "$BIN"
+	echo "Building blfmt (release)..."
+	cargo build --release
+	cp target/release/blfmt "$BIN"
 fi
 
-if [[ "${#TARGETS[@]}" -eq 0 ]]; then
-	TARGETS=("todo" "easy" "adv")
-fi
+declare -A SEEN_REL=()
+RAW_REL_FILES=()
 
-# Collect relative paths (under safe/ and tests/) in suite order
-REL_FILES=()
-for target in "${TARGETS[@]}"; do
-	cleaned="${target#./}"
-	cleaned="${cleaned#tests/}"
-	cleaned="${cleaned#safe/}"
-
-	if [[ -d "safe/$cleaned" ]]; then
-		while IFS= read -r -d '' f; do
-			rel="${f#safe/}"
-			if is_c_cpp_file "$rel"; then
-				REL_FILES+=("$rel")
-			fi
-		done < <(find "safe/$cleaned" -maxdepth 2 -type f -print0 | sort -z)
-	elif [[ -f "safe/$cleaned" ]]; then
-		if is_c_cpp_file "$cleaned"; then
-			REL_FILES+=("$cleaned")
-		else
-			echo "Skipping unsupported non-C/C++ file: $target" >&2
-		fi
-	else
-		echo "Error: target '$target' not found under safe/" >&2
-		exit 1
+add_rel_file() {
+	local rel="$1"
+	if is_c_cpp_file "$rel" && [[ -z "${SEEN_REL[$rel]+x}" ]]; then
+		SEEN_REL["$rel"]=1
+		RAW_REL_FILES+=("$rel")
 	fi
-done
+}
+
+TARGETS_DISPLAY=""
+if [[ "${#TARGETS[@]}" -eq 0 ]]; then
+	TARGETS_DISPLAY="all (default)"
+	while IFS= read -r -d '' f; do
+		add_rel_file "${f#safe/}"
+	done < <(find safe -type f -not -name '.*' -not -path 'safe/long/*' -print0 | sort -z)
+
+	# Fall back to safe/long/ if safe/ contains nothing else
+	if [[ "${#RAW_REL_FILES[@]}" -eq 0 && -d "safe/long" ]]; then
+		while IFS= read -r -d '' f; do
+			add_rel_file "${f#safe/}"
+		done < <(find safe/long -type f -not -name '.*' -print0 | sort -z)
+	fi
+else
+	TARGETS_DISPLAY="${TARGETS[*]}"
+	for target in "${TARGETS[@]}"; do
+		cleaned="${target#./}"
+		cleaned="${cleaned%/}"
+		if [[ "$cleaned" == "all" || "$cleaned" == "." || "$cleaned" == "safe" || "$cleaned" == "tests" ]]; then
+			while IFS= read -r -d '' f; do
+				add_rel_file "${f#safe/}"
+			done < <(find safe -type f -not -name '.*' -print0 | sort -z)
+			continue
+		fi
+
+		cleaned="${cleaned#tests/}"
+		cleaned="${cleaned#safe/}"
+
+		if [[ -d "safe/$cleaned" ]]; then
+			while IFS= read -r -d '' f; do
+				add_rel_file "${f#safe/}"
+			done < <(find "safe/$cleaned" -type f -not -name '.*' -print0 | sort -z)
+		elif [[ -f "safe/$cleaned" ]]; then
+			if is_c_cpp_file "$cleaned"; then
+				add_rel_file "$cleaned"
+			else
+				echo "Skipping unsupported non-C/C++ file: $target" >&2
+			fi
+		else
+			echo "Error: target '$target' not found under safe/" >&2
+			exit 1
+		fi
+	done
+fi
+
+REL_FILES=("${RAW_REL_FILES[@]}")
 
 if [[ "${#REL_FILES[@]}" -eq 0 ]]; then
 	echo "No C/C++ test files matched." >&2
@@ -169,9 +199,18 @@ if [[ -n "$STYLE" ]]; then
 	BLFMT_EXTRA_ARGS+=("-s" "$STYLE")
 fi
 
-printf -v TABLE_HEADER "%-30s %-10s %8s %8s %15s %9s" \
+FILE_COL_WIDTH=30
+for rel in "${REL_FILES[@]}"; do
+	if (( ${#rel} + 2 > FILE_COL_WIDTH )); then
+		FILE_COL_WIDTH=$(( ${#rel} + 2 ))
+	fi
+done
+
+printf -v TABLE_HEADER "%-${FILE_COL_WIDTH}s %-10s %8s %8s %15s %9s" \
 	"FILE" "STATUS" "ORIG_LN" "FMT_LN" "DIFF (+A/-R)" "AST_WARN"
-TABLE_SEP="----------------------------------------------------------------------------------------"
+SEP_LEN=$(( FILE_COL_WIDTH + 58 ))
+printf -v TABLE_SEP '%*s' "$SEP_LEN" ''
+TABLE_SEP="${TABLE_SEP// /-}"
 
 {
 	echo "$TABLE_HEADER"
@@ -184,7 +223,11 @@ for rel in "${REL_FILES[@]}"; do
 	TOTAL_FILES=$((TOTAL_FILES + 1))
 	safe_path="safe/$rel"
 	test_path="tests/$rel"
-	suite="${rel%%/*}"
+	if [[ "$rel" == */* ]]; then
+		suite="${rel%%/*}"
+	else
+		suite="root"
+	fi
 
 	# Ensure tests/<rel> starts identical to safe/<rel> before invoking blfmt
 	mkdir -p "$(dirname "$test_path")"
@@ -200,8 +243,8 @@ for rel in "${REL_FILES[@]}"; do
 	rc=$?
 	set -e
 
-	# Detect unhandled AST println! diagnostics from c_ast.rs / cpp_ast.rs
-	grep -nE "^(You shouldn't be here[: ]|Unknown (c |cpp )?grammar name|Using declaration:|Gnu asm expression:)" "$fmt_out" >"$ast_hits_file" || true
+	# Detect unhandled AST println! diagnostics from ast.rs / c_ast.rs / cpp_ast.rs
+	grep -nE "^(You shouldn't be here[: (]|Unknown (c |cpp )?grammar name|Warning: encountered ERROR node|Using declaration:|Gnu asm expression:)" "$fmt_out" >"$ast_hits_file" || true
 	ast_warn_count="$(wc -l <"$ast_hits_file" | tr -d ' ')"
 	TOTAL_AST_WARNS=$((TOTAL_AST_WARNS + ast_warn_count))
 
@@ -271,7 +314,7 @@ for rel in "${REL_FILES[@]}"; do
 	fi
 
 	delta_str="+${added}/-${removed}"
-	printf "%-30s %-10s %8d %8d %15s %9d\n" \
+	printf "%-${FILE_COL_WIDTH}s %-10s %8d %8d %15s %9d\n" \
 		"$rel" "$status" "$orig_lines" "$fmt_lines" "$delta_str" "$ast_warn_count" >> "$SUMMARY_FILE"
 done
 
@@ -285,7 +328,7 @@ done
 	echo "blfmt AST & Formatting Diff Report"
 	echo "Generated: $(date -Iseconds)"
 	echo "Style:     ${STYLE:-stroustrup (default)}"
-	echo "Targets:   ${TARGETS[*]}"
+	echo "Targets:   $TARGETS_DISPLAY"
 	echo ""
 	cat "$SUMMARY_FILE"
 	echo ""

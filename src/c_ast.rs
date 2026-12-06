@@ -210,6 +210,36 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 result += format!("{}\n\n", macro_type_specifier).as_str();
                 last_group_kind = "macro_type_specifier";
             },
+            "for_statement" => {
+                let for_statement = ast::handle_for_statement(&CTX, child, src);
+                result += format!("{}\n\n", for_statement).as_str();
+                last_group_kind = "for_statement";
+            },
+            "while_statement" => {
+                let while_statement = ast::handle_while_statement(&CTX, child, src);
+                result += format!("{}\n\n", while_statement).as_str();
+                last_group_kind = "while_statement";
+            },
+            "do_statement" => {
+                let do_statement = ast::handle_do_statement(&CTX, child, src);
+                result += format!("{}\n\n", do_statement).as_str();
+                last_group_kind = "do_statement";
+            },
+            "labeled_statement" => {
+                let labeled_statement = ast::handle_labeled_statement(&CTX, child, src);
+                result += format!("{}\n", labeled_statement).as_str();
+                last_group_kind = "labeled_statement";
+            },
+            "attributed_statement" => {
+                let attributed_statement = ast::handle_attributed_statement(&CTX, child, src);
+                result += format!("{}\n", attributed_statement).as_str();
+                last_group_kind = "attributed_statement";
+            },
+            "preproc_else" => {
+                let preproc_else = ast::handle_preproc_else(&CTX, child, src);
+                result += format!("{}\n\n", preproc_else).as_str();
+                last_group_kind = "preproc_else";
+            },
             ";" => (), // handled in functions above
             _ => println!("Unknown c grammar name 1: {}\n", &child.grammar_name()),
         }

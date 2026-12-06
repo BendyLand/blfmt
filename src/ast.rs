@@ -42,6 +42,7 @@ pub fn is_comment_container(grammar_name: &str) -> bool {
             | "compound_statement"
             | "field_declaration_list"
             | "enumerator_list"
+            | "initializer_list"
             | "declaration_list"
             | "case_statement"
             | "preproc_ifdef"
@@ -299,8 +300,9 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 result += format!("{}\n", declaration).as_str();
             },
             "function_definition" => {
-                let function_definition = handle_function_definition(ctx, node, src);
-                result += format!("\t{}\n", function_definition).as_str();
+                let mut function_definition = handle_block_function_definition(ctx, node, src);
+                function_definition = utils::add_all_leading_tabs(&function_definition);
+                result += format!("{}\n", function_definition).as_str();
             },
             "expression_statement" => {
                 let expression_statement = handle_expression_statement(ctx, node, src);
@@ -359,7 +361,11 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
             },
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
-                result += format!("\t{}\n", labeled_statement).as_str();
+                if labeled_statement_has_case(node) {
+                    result += format!("{}\n", labeled_statement).as_str();
+                } else {
+                    result += format!("\t{}\n", labeled_statement).as_str();
+                }
             },
             "while_statement" => {
                 let mut while_statement = handle_while_statement(ctx, node, src);
@@ -887,6 +893,10 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                 let dependent_type = lang_node(ctx, node, src);
                 result += format!("{} ", dependent_type).as_str();
             },
+            "declaration" if !L::IS_CPP => {
+                let declaration = handle_declaration(ctx, node, src);
+                result += format!("{}\n", declaration).as_str();
+            },
             "virtual" => result += "virtual ",
             "inline" => result += "inline ",
             "constexpr" => result += "constexpr ",
@@ -911,6 +921,64 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
     result = utils::ensure_space_after_char(&result, '=');
     result = result.trim_end().to_string();
     return result;
+}
+
+pub fn labeled_statement_has_case(root: Node) -> bool {
+    for child in root.children(&mut root.walk()) {
+        match child.grammar_name() {
+            "case_statement" => return true,
+            "labeled_statement" if labeled_statement_has_case(child) => return true,
+            _ => {},
+        }
+    }
+    false
+}
+
+pub fn handle_block_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut first_non_comment = "";
+    let mut has_compound = false;
+    for child in root.children(&mut root.walk()) {
+        let g = child.grammar_name();
+        if g == "comment" {
+            continue;
+        }
+        if first_non_comment.is_empty() {
+            first_non_comment = g;
+        }
+        if g == "compound_statement" {
+            has_compound = true;
+        }
+    }
+    if has_compound && first_non_comment == "function_declarator" {
+        let mut header = String::new();
+        let mut mid_comments = Vec::<(String, usize)>::new();
+        let mut body_str = String::new();
+        let mut seen_decl = false;
+        let mut seen_body = false;
+        for node in root.children(&mut root.walk()) {
+            match node.grammar_name() {
+                "function_declarator" => {
+                    header = handle_function_declarator(ctx, node, src);
+                    seen_decl = true;
+                },
+                "compound_statement" => {
+                    body_str = handle_inner_compound_statement(ctx, node, src);
+                    seen_body = true;
+                },
+                "comment" => {
+                    let comment = handle_comment(ctx, node, src);
+                    if seen_decl && !seen_body {
+                        mid_comments.push((comment, node.start_byte()));
+                    } else {
+                        utils::append_expr_comment(&mut header, &comment, node.start_byte(), node.end_byte(), src);
+                    }
+                },
+                _ => {},
+            }
+        }
+        return format_control_flow_body(&header, &mid_comments, "compound_statement", &body_str, false, src);
+    }
+    handle_function_definition(ctx, root, src)
 }
 
 pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
@@ -1486,9 +1554,14 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 for_range_loop = utils::add_all_leading_tabs(&for_range_loop);
                 parts.push(Cow::from(for_range_loop));
             },
+            "function_definition" => {
+                let mut function_definition = handle_block_function_definition(ctx, node, src);
+                function_definition = utils::add_all_leading_tabs(&function_definition);
+                parts.push(Cow::from(function_definition));
+            },
             "labeled_statement" => {
                 let mut labeled_statement = handle_labeled_statement(ctx, node, src);
-                if !L::IS_CPP {
+                if !L::IS_CPP && !labeled_statement_has_case(node) {
                     labeled_statement = utils::add_all_leading_tabs(&labeled_statement);
                 }
                 parts.push(Cow::from(labeled_statement));
@@ -1620,16 +1693,21 @@ pub fn handle_call_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let dependent_type = lang_node(ctx, node, src);
                 result += &dependent_type;
             },
+            "new_expression" if L::IS_CPP => {
+                let expr = lang_node(ctx, node, src);
+                result += &expr;
+            },
+            "compound_literal_expression" => {
+                let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
+                result += &compound_literal_expression;
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             ";" => result += ";",
             _ => println!("You shouldn't be here (cpp call_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -1651,6 +1729,7 @@ pub fn format_control_flow_body(
         && !body_kind.is_empty()
         && !(allow_else_if && body_kind == "if_statement")
         && (!mid_comments.is_empty()
+            || header.contains('\n')
             || body_str.contains('\n')
             || matches!(
                 body_kind,
@@ -2065,7 +2144,16 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             },
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
-                result += format!("\t{}\n", labeled_statement).as_str();
+                if labeled_statement_has_case(node) {
+                    result += format!("{}\n", labeled_statement).as_str();
+                } else {
+                    result += format!("\t{}\n", labeled_statement).as_str();
+                }
+            },
+            "function_definition" => {
+                let mut function_definition = handle_block_function_definition(ctx, node, src);
+                function_definition = utils::add_all_leading_tabs(&function_definition);
+                result += format!("{}\n", function_definition).as_str();
             },
             "parenthesized_expression" => {
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
@@ -2371,14 +2459,7 @@ pub fn handle_argument_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => println!("You shouldn't be here (cpp argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -2914,7 +2995,7 @@ pub fn handle_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             _ => println!("You shouldn't be here (cpp binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    let mut result = parts.join(" ");
+    let mut result = utils::join_expr_parts(&parts);
     if !L::IS_CPP {
         result = utils::remove_unnecessary_spaces(&result);
     }
@@ -3065,7 +3146,7 @@ pub fn handle_inner_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str
             _ => println!("You shouldn't be here (cpp inner_binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    let result = parts.join(" ");
+    let result = utils::join_expr_parts(&parts);
     return result;
 }
 
@@ -3327,16 +3408,33 @@ pub fn handle_pointer_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 let dependent_type = lang_node(ctx, node, src);
                 result += &dependent_type;
             },
+            "new_expression" | "template_function" if L::IS_CPP => {
+                let expr = lang_node(ctx, node, src);
+                result += &expr;
+            },
+            "compound_literal_expression" => {
+                let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
+                result += &compound_literal_expression;
+            },
+            "string_literal" => {
+                let string_literal = handle_string_literal(ctx, node, src);
+                result += &string_literal;
+            },
+            "concatenated_string" => {
+                let concatenated_string = handle_concatenated_string(ctx, node, src);
+                result += &concatenated_string;
+            },
+            "raw_string_literal" => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => println!("You shouldn't be here (cpp pointer_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -3422,7 +3520,17 @@ pub fn handle_parameter_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) 
             },
             "abstract_function_declarator" => {
                 let abstract_function_declarator = handle_abstract_function_declarator(ctx, node, src);
-                parts.push(Cow::from(abstract_function_declarator));
+                let attach_direct = abstract_function_declarator.starts_with('(')
+                    && !abstract_function_declarator.starts_with("(*")
+                    && !abstract_function_declarator.starts_with("(&")
+                    && !abstract_function_declarator.starts_with("(^");
+                if attach_direct && !parts.is_empty() {
+                    if let Some(last) = parts.last_mut() {
+                        *last = Cow::Owned(format!("{}{}", last, abstract_function_declarator));
+                    }
+                } else {
+                    parts.push(Cow::from(abstract_function_declarator));
+                }
             },
             "sized_type_specifier" => {
                 let sized_type_specifier = handle_sized_type_specifier(ctx, node, src);
@@ -3587,22 +3695,35 @@ pub fn handle_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let dependent_type = lang_node(ctx, node, src);
                 result += &dependent_type;
             },
-            "ERROR" => {
-                let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+            "new_expression" | "template_function" if L::IS_CPP => {
+                let expr = lang_node(ctx, node, src);
+                result += &expr;
             },
-            "this" => result += "this",
-            "compound_literal_expression" if !L::IS_CPP => {
+            "compound_literal_expression" => {
                 let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
                 result += &compound_literal_expression;
             },
+            "string_literal" => {
+                let string_literal = handle_string_literal(ctx, node, src);
+                result += &string_literal;
+            },
+            "concatenated_string" => {
+                let concatenated_string = handle_concatenated_string(ctx, node, src);
+                result += &concatenated_string;
+            },
+            "raw_string_literal" => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => {
+                let error = handle_error(ctx, node, src);
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
+            },
+            "this" => result += "this",
             "->" => result += "->",
             "." => result += ".",
             ".*" => result += ".*",
@@ -3982,7 +4103,17 @@ pub fn handle_type_descriptor<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             },
             "abstract_function_declarator" => {
                 let abstract_function_declarator = handle_abstract_function_declarator(ctx, node, src);
-                parts.push(Cow::from(abstract_function_declarator));
+                let attach_direct = abstract_function_declarator.starts_with('(')
+                    && !abstract_function_declarator.starts_with("(*")
+                    && !abstract_function_declarator.starts_with("(&")
+                    && !abstract_function_declarator.starts_with("(^");
+                if attach_direct && !parts.is_empty() {
+                    if let Some(last) = parts.last_mut() {
+                        *last = Cow::Owned(format!("{}{}", last, abstract_function_declarator));
+                    }
+                } else {
+                    parts.push(Cow::from(abstract_function_declarator));
+                }
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);
@@ -4193,7 +4324,17 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "false" => result += "false",
             "this" => result += "this",
             "{" => result += "{",
-            "}" => result += "}",
+            "}" => {
+                if result.contains('\n') {
+                    while result.ends_with(' ') || result.ends_with('\t') {
+                        result.pop();
+                    }
+                    if !result.ends_with('\n') {
+                        result.push('\n');
+                    }
+                }
+                result += "}";
+            },
             "," => result += ", ",
             _ => println!("You shouldn't be here (cpp initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -4698,6 +4839,7 @@ pub fn handle_concatenated_string<L: AstLang>(ctx: &L, root: Node, src: &str) ->
 
 pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
     let same_line = root.start_position().row == root.end_position().row;
+    let has_case = labeled_statement_has_case(root);
     let sep = if same_line { " " } else if L::IS_CPP { "\t" } else { "\n\t" };
     let mut result = String::new();
     for node in root.children(&mut root.walk()) {
@@ -4754,12 +4896,33 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let compound_statement = handle_inner_compound_statement(ctx, node, src);
                 result += format!("{}{}", sep, compound_statement).as_str();
             },
+            "function_definition" => {
+                let function_definition = handle_block_function_definition(ctx, node, src);
+                result += format!("{}{}", sep, function_definition).as_str();
+            },
+            "case_statement" => {
+                let mut case_statement = handle_case_statement(ctx, node, src);
+                case_statement = utils::remove_blank_lines(case_statement.split("\n").collect::<Vec<&str>>());
+                if same_line {
+                    result += format!(" {}", case_statement.trim_start()).as_str();
+                } else if result.ends_with('\n') {
+                    result += &case_statement;
+                } else {
+                    result += format!("\n{}", case_statement).as_str();
+                }
+            },
             "labeled_statement" => {
                 let labeled_statement = handle_labeled_statement(ctx, node, src);
-                if !L::IS_CPP {
-                    result += format!("{}{}", sep, labeled_statement).as_str();
-                } else if same_line {
+                if same_line {
                     result += format!(" {}", labeled_statement.trim_start()).as_str();
+                } else if has_case {
+                    if result.ends_with('\n') {
+                        result += &labeled_statement;
+                    } else {
+                        result += format!("\n{}", labeled_statement).as_str();
+                    }
+                } else if !L::IS_CPP {
+                    result += format!("{}{}", sep, labeled_statement).as_str();
                 } else {
                     result += format!("\n{}", labeled_statement).as_str();
                 }
@@ -4785,7 +4948,7 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             _ => println!("You shouldn't be here (cpp labeled_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    if L::IS_CPP {
+    if L::IS_CPP && !has_case {
         result = utils::add_all_leading_tabs(&result);
     }
     return result;
@@ -5511,6 +5674,10 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let dependent_type = lang_node(ctx, node, src);
                 result += format!("{} ", dependent_type).as_str();
             },
+            "declaration" if !L::IS_CPP => {
+                let declaration = handle_declaration(ctx, node, src);
+                result += format!("{}\n", declaration).as_str();
+            },
             "pure_virtual_clause" => {
                 let pure_virtual_clause = lang_node(ctx, node, src);
                 result = result.trim_end().to_string();
@@ -5527,6 +5694,10 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             "requires_clause" if L::IS_CPP => {
                 let requires_clause = lang_node(ctx, node, src);
                 result += format!("{} ", requires_clause).as_str();
+            },
+            "macro_type_specifier" if !L::IS_CPP => {
+                let macro_type_specifier = lang_node(ctx, node, src);
+                result += format!("{} ", macro_type_specifier).as_str();
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
@@ -6676,16 +6847,29 @@ pub fn handle_comma_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let dependent_type = lang_node(ctx, node, src);
                 result += &dependent_type;
             },
+            "new_expression" | "template_function" if L::IS_CPP => {
+                let expr = lang_node(ctx, node, src);
+                result += &expr;
+            },
+            "string_literal" => {
+                let string_literal = handle_string_literal(ctx, node, src);
+                result += &string_literal;
+            },
+            "concatenated_string" => {
+                let concatenated_string = handle_concatenated_string(ctx, node, src);
+                result += &concatenated_string;
+            },
+            "raw_string_literal" => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             "," => result += ", ",
             _ => println!("You shouldn't be here (cpp comma_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -6913,16 +7097,33 @@ pub fn handle_compound_literal_expression<L: AstLang>(ctx: &L, root: Node, src: 
                 let dependent_type = lang_node(ctx, node, src);
                 result += &dependent_type;
             },
+            "new_expression" | "template_function" if L::IS_CPP => {
+                let expr = lang_node(ctx, node, src);
+                result += &expr;
+            },
+            "compound_literal_expression" => {
+                let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
+                result += &compound_literal_expression;
+            },
+            "string_literal" => {
+                let string_literal = handle_string_literal(ctx, node, src);
+                result += &string_literal;
+            },
+            "concatenated_string" => {
+                let concatenated_string = handle_concatenated_string(ctx, node, src);
+                result += &concatenated_string;
+            },
+            "raw_string_literal" => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
-                if error.trim() == "typename" {
-                    result += "typename ";
-                } else if error.ends_with("typename") {
-                    result += &error;
-                    result += " ";
-                } else {
-                    result += &error;
-                }
+                utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => println!("You shouldn't be here (cpp compound_literal_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
@@ -7466,6 +7667,7 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             "goto_statement" => stmt = handle_goto_statement(ctx, node, src),
             "case_statement" => stmt = handle_case_statement(ctx, node, src),
             "labeled_statement" => stmt = handle_labeled_statement(ctx, node, src),
+            "function_definition" => stmt = handle_block_function_definition(ctx, node, src),
             "attributed_statement" => stmt = handle_attributed_statement(ctx, node, src),
             "throw_statement" => stmt = lang_node(ctx, node, src),
             "try_statement" => stmt = lang_node(ctx, node, src),

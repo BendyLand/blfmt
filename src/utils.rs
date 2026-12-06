@@ -291,6 +291,59 @@ pub fn push_expr_comment<'a>(
     }
 }
 
+pub fn join_expr_parts<'a>(parts: &[Cow<'a, str>]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        if !out.is_empty()
+            && !out.ends_with('\n')
+            && !out.ends_with('\t')
+            && !out.ends_with(' ')
+            && !part.starts_with('\n')
+        {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+pub fn append_error_token(result: &mut String, error: &str, end_byte: usize, src: &str) {
+    if result
+        .chars()
+        .last()
+        .map(|c| c.is_ascii_alphanumeric() || c == '_')
+        .unwrap_or(false)
+        && error
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphanumeric() || c == '_')
+            .unwrap_or(false)
+    {
+        result.push(' ');
+    }
+    if error.trim() == "typename" {
+        result.push_str("typename ");
+        return;
+    }
+    result.push_str(error);
+    let followed_by_spaced_token = matches!(
+        src.as_bytes().get(end_byte),
+        Some(b' ' | b'\t' | b'\n' | b'\r')
+    ) && {
+        let next_non_ws = src.as_bytes()[end_byte..]
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace());
+        !matches!(next_non_ws, None | Some(b',' | b')' | b']' | b';'))
+    };
+    if (error.ends_with("typename") || followed_by_spaced_token) && !result.ends_with(' ') {
+        result.push(' ');
+    }
+}
+
 pub fn append_expr_comment(
     result: &mut String,
     comment: &str,
@@ -329,10 +382,10 @@ pub fn append_expr_comment(
         return;
     }
 
+    while result.ends_with(' ') || result.ends_with('\t') {
+        result.pop();
+    }
     if !result.ends_with('\n') {
-        while result.ends_with(' ') || result.ends_with('\t') {
-            result.pop();
-        }
         result.push('\n');
     }
     result.push_str(comment);
@@ -1582,6 +1635,7 @@ enum IndentBraceKind {
     Normal,
     NoIndent,
     CaseBlock,
+    ChainOpen,
 }
 
 fn scan_line_brace_balance(code: &str) -> (usize, usize) {
@@ -1654,6 +1708,47 @@ fn ends_with_expr_continuation_op(code_part: &str) -> bool {
     t.ends_with(|c: char| matches!(c, '|' | '&' | '^' | '+' | '-' | '*' | '/' | '%' | '=' | '?'))
         || t.ends_with("<<")
         || t.ends_with(">>")
+}
+
+fn is_leading_member_chain_call(code_part: &str) -> bool {
+    let t = code_part.trim_start();
+    let member_rest = if let Some(r) = t.strip_prefix("->") {
+        if r.starts_with('*') {
+            None
+        } else {
+            Some(r)
+        }
+    } else if let Some(r) = t.strip_prefix('.') {
+        if r.starts_with('.') || r.starts_with('*') {
+            None
+        } else {
+            Some(r)
+        }
+    } else {
+        None
+    };
+    if let Some(rest) = member_rest {
+        let mut chars = rest.chars();
+        if let Some(first) = chars.next() {
+            if first.is_ascii_alphabetic() || first == '_' {
+                for ch in chars {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        continue;
+                    }
+                    return ch == '(' || ch == '<';
+                }
+            }
+        }
+    }
+    false
+}
+
+fn starts_with_expr_continuation_token(code_part: &str) -> bool {
+    let t = code_part.trim_start();
+    if t == "&&" || t.starts_with("&& ") || t == "||" || t.starts_with("|| ") {
+        return true;
+    }
+    is_leading_member_chain_call(t)
 }
 
 fn fix_indentation_levels(file: &mut String) {
@@ -1805,6 +1900,7 @@ fn fix_indentation_levels(file: &mut String) {
             }
 
             let mut closed_case_block = false;
+            let mut closed_chain_block = false;
             for _ in 0..leading_closes {
                 match brace_stack.pop().unwrap_or(IndentBraceKind::Normal) {
                     IndentBraceKind::Normal => {
@@ -1815,6 +1911,10 @@ fn fix_indentation_levels(file: &mut String) {
                     IndentBraceKind::NoIndent => {}
                     IndentBraceKind::CaseBlock => {
                         closed_case_block = true;
+                    }
+                    IndentBraceKind::ChainOpen => {
+                        indent_level = indent_level.saturating_sub(2);
+                        closed_chain_block = true;
                     }
                 }
             }
@@ -1828,12 +1928,14 @@ fn fix_indentation_levels(file: &mut String) {
                 && code_part.contains(':')
                 && code_part.ends_with('{')
                 && !code_part.ends_with("{}");
+            let is_leading_cont = leading_closes == 0 && starts_with_expr_continuation_token(code_part);
+            let is_member_chain_cont = leading_closes == 0 && is_leading_member_chain_call(code_part);
 
             let target_indent = if code_part.starts_with(": ") {
                 indent_level + 1
             } else if closed_case_block || is_case_block_open {
                 indent_level.saturating_sub(1)
-            } else if expr_cont_active {
+            } else if closed_chain_block || expr_cont_active || (is_leading_cont && unmatched_opens <= 1) {
                 indent_level + 1
             } else {
                 indent_level
@@ -1849,6 +1951,9 @@ fn fix_indentation_levels(file: &mut String) {
                         pending_no_indent_brace = false;
                     } else if idx_open == 0 && is_case_block_open {
                         brace_stack.push(IndentBraceKind::CaseBlock);
+                    } else if idx_open == 0 && (is_member_chain_cont || closed_chain_block) && unmatched_opens == 1 {
+                        brace_stack.push(IndentBraceKind::ChainOpen);
+                        indent_level += 2;
                     } else {
                         brace_stack.push(IndentBraceKind::Normal);
                         indent_level += 1;
@@ -2856,7 +2961,8 @@ fn try_wrap_conditional_groups(line: &str, target_len: usize, rec_depth: usize) 
                         && i + 2 < scan_end
                         && chars[i - 1] == ' '
                         && chars[i + 1] == c
-                        && chars[i + 2] == ' ' =>
+                        && chars[i + 2] == ' '
+                        && chars[scan_start..i].iter().any(|ch| !ch.is_whitespace()) =>
                 {
                     logic_ops.push((i, paren_depth));
                 }
@@ -3452,7 +3558,11 @@ fn try_expand_braceless_control_flow(
     let mut out = Vec::<String>::new();
     if matches!(style, Style::Allman) {
         if rec_depth < 4 && display_width(header_trimmed) > target_len {
-            out.extend(wrap_single_long_line_style(header_trimmed, target_len, rec_depth + 1, style));
+            let mut hdr_lines = wrap_single_long_line_style(header_trimmed, target_len, rec_depth + 1, style);
+            if rec_depth == 0 {
+                align_trailing_logical_ops(&mut hdr_lines, target_len);
+            }
+            out.extend(hdr_lines);
         } else {
             out.push(header_trimmed.to_string());
         }
@@ -3460,7 +3570,11 @@ fn try_expand_braceless_control_flow(
     } else {
         let hdr_with_brace = format!("{} {{", header_trimmed);
         if rec_depth < 4 && display_width(&hdr_with_brace) > target_len {
-            out.extend(wrap_single_long_line_style(&hdr_with_brace, target_len, rec_depth + 1, style));
+            let mut hdr_lines = wrap_single_long_line_style(&hdr_with_brace, target_len, rec_depth + 1, style);
+            if rec_depth == 0 {
+                align_trailing_logical_ops(&mut hdr_lines, target_len);
+            }
+            out.extend(hdr_lines);
         } else {
             out.push(hdr_with_brace);
         }
@@ -3482,6 +3596,216 @@ fn wrap_single_long_line(line: &str, target_len: usize, style: Style) -> Vec<Str
 
 fn wrap_single_long_line_depth(line: &str, target_len: usize, rec_depth: usize) -> Vec<String> {
     wrap_single_long_line_style(line, target_len, rec_depth, Style::Stroustrup)
+}
+
+fn try_wrap_member_call_chain(line: &str, target_len: usize, rec_depth: usize) -> Option<Vec<String>> {
+    let code_only = strip_trailing_comment(line);
+    let code_part = code_only.trim_end();
+    let trailing_comment = &line[code_part.len()..];
+    let trimmed_code = code_part.trim_start();
+    if trimmed_code.starts_with("if ")
+        || trimmed_code.starts_with("if(")
+        || trimmed_code.starts_with("else ")
+        || trimmed_code.starts_with("while ")
+        || trimmed_code.starts_with("while(")
+        || trimmed_code.starts_with("switch ")
+        || trimmed_code.starts_with("switch(")
+        || trimmed_code.starts_with("template")
+    {
+        return None;
+    }
+
+    let base_tabs = line.chars().take_while(|&c| c == '\t').count();
+    let cont_indent = "\t".repeat(base_tabs + 1);
+    let chars: Vec<char> = code_part.chars().collect();
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut angle_depth = 0usize;
+    let mut chain_splits = Vec::<usize>::new();
+    let mut call_member_count = 0usize;
+    let mut current_prefix = String::new();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if escaped {
+            escaped = false;
+            current_prefix.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '\\' && (in_string || in_char) {
+            escaped = true;
+            current_prefix.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '"' && !in_char {
+            in_string = !in_string;
+            current_prefix.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '\'' && !in_string {
+            in_char = !in_char;
+            current_prefix.push(c);
+            i += 1;
+            continue;
+        }
+        if !in_string && !in_char {
+            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '*' {
+                current_prefix.push('/');
+                current_prefix.push('*');
+                i += 2;
+                while i < chars.len() {
+                    if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '/' {
+                        current_prefix.push('*');
+                        current_prefix.push('/');
+                        i += 2;
+                        break;
+                    }
+                    current_prefix.push(chars[i]);
+                    i += 1;
+                }
+                continue;
+            }
+            match c {
+                '(' => paren_depth += 1,
+                ')' => {
+                    if paren_depth == 0 {
+                        return None;
+                    }
+                    paren_depth -= 1;
+                }
+                '[' => bracket_depth += 1,
+                ']' => {
+                    if bracket_depth == 0 {
+                        return None;
+                    }
+                    bracket_depth -= 1;
+                }
+                '{' => brace_depth += 1,
+                '}' => {
+                    if brace_depth == 0 {
+                        return None;
+                    }
+                    brace_depth -= 1;
+                }
+                '<' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    let prev_is_ident = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+                    let next_c = chars.get(i + 1).copied();
+                    if prev_is_ident && next_c != Some('<') && next_c != Some('=') && last_word(&current_prefix) != "operator" {
+                        angle_depth += 1;
+                    }
+                }
+                '>' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth > 0 => {
+                    if !(i > 0 && chars[i - 1] == '-') {
+                        angle_depth = angle_depth.saturating_sub(1);
+                    }
+                }
+                '=' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 => {
+                    let prev_c = if i > 0 { chars[i - 1] } else { ' ' };
+                    let next_c = chars.get(i + 1).copied().unwrap_or(' ');
+                    if next_c != '=' && !matches!(prev_c, '=' | '!' | '<' | '>') {
+                        // Reset chain splits before top-level `=` so LHS `a.b = c.d().e()` only splits RHS chain
+                        chain_splits.clear();
+                        call_member_count = 0;
+                    } else {
+                        return None;
+                    }
+                }
+                '?' | ':' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 => {
+                    let is_scope = c == ':' && (chars.get(i + 1) == Some(&':') || (i > 0 && chars[i - 1] == ':'));
+                    if !is_scope {
+                        return None;
+                    }
+                }
+                ',' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 => {
+                    return None;
+                }
+                '.' | '-' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 => {
+                    let op_len = if c == '.' {
+                        if i > 0 && chars[i + 1..].first() != Some(&'.') && chars[i + 1..].first() != Some(&'*') {
+                            1
+                        } else {
+                            0
+                        }
+                    } else if i > 0 && chars.get(i + 1) == Some(&'>') && chars.get(i + 2) != Some(&'*') {
+                        2
+                    } else {
+                        0
+                    };
+                    if op_len > 0 {
+                        let prev = chars[i - 1];
+                        let valid_prev = prev == ')' || prev == ']' || prev == '_' || prev.is_ascii_alphabetic()
+                            || (op_len == 2 && prev.is_ascii_digit());
+                        if valid_prev && chars[..i].iter().any(|ch| !ch.is_whitespace()) {
+                            let after = i + op_len;
+                            if after < chars.len() && (chars[after].is_ascii_alphabetic() || chars[after] == '_') {
+                                let mut k = after + 1;
+                                while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
+                                    k += 1;
+                                }
+                                let is_call = k < chars.len() && (chars[k] == '(' || chars[k] == '<');
+                                if is_call {
+                                    call_member_count += 1;
+                                }
+                                chain_splits.push(i);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        current_prefix.push(c);
+        i += 1;
+    }
+
+    if paren_depth != 0 || bracket_depth != 0 || brace_depth != 0 || angle_depth != 0 {
+        return None;
+    }
+    if call_member_count == 0 || chain_splits.len() < 2 {
+        return None;
+    }
+
+    let mut segments = Vec::<String>::with_capacity(chain_splits.len() + 1);
+    let head: String = chars[..chain_splits[0]].iter().collect();
+    segments.push(head.trim_end().to_string());
+    for idx in 0..chain_splits.len() {
+        let start = chain_splits[idx];
+        let end = if idx + 1 < chain_splits.len() {
+            chain_splits[idx + 1]
+        } else {
+            chars.len()
+        };
+        let seg: String = chars[start..end].iter().collect();
+        segments.push(seg.trim().to_string());
+    }
+
+    let mut out_lines = Vec::<String>::new();
+    for (idx, seg) in segments.into_iter().enumerate() {
+        let line_str = if idx == 0 {
+            seg
+        } else {
+            format!("{}{}", cont_indent, seg)
+        };
+        if rec_depth < 4 && display_width(strip_trailing_comment(&line_str)) > target_len {
+            out_lines.extend(wrap_single_long_line_depth(&line_str, target_len, rec_depth + 1));
+        } else {
+            out_lines.push(line_str);
+        }
+    }
+    if !trailing_comment.is_empty() {
+        if let Some(last) = out_lines.last_mut() {
+            last.push_str(trailing_comment);
+        }
+    }
+    Some(out_lines)
 }
 
 fn wrap_single_long_line_style(
@@ -3534,6 +3858,12 @@ fn wrap_single_long_line_style(
         return cond_lines;
     }
 
+    if rec_depth < 4 && !has_top_level_logical_op(code_only) {
+        if let Some(chain_lines) = try_wrap_member_call_chain(line, target_len, rec_depth) {
+            return chain_lines;
+        }
+    }
+
     let cont_indent = "\t".repeat(base_tabs + 1);
     let mut output = Vec::<String>::new();
     let mut current = line.to_string();
@@ -3553,29 +3883,57 @@ fn wrap_single_long_line_style(
         let mut fallback_logic: Option<(usize, usize)> = None;
         let mut depth = 0usize;
 
-        for i in 0..chars.len() {
+        let mut i = 0usize;
+        while i < chars.len() {
             let c = chars[i];
             col += if c == '\t' { 4 } else { 1 };
             if escaped {
                 escaped = false;
+                i += 1;
                 continue;
             }
             if c == '\\' && (in_string || in_char) {
                 escaped = true;
+                i += 1;
                 continue;
             }
             if c == '"' && !in_char {
                 in_string = !in_string;
+                i += 1;
                 continue;
             }
             if c == '\'' && !in_string {
                 in_char = !in_char;
+                i += 1;
                 continue;
             }
             if in_string || in_char {
+                i += 1;
                 continue;
             }
-            if i + 1 < chars.len() && c == '/' && (chars[i + 1] == '/' || chars[i + 1] == '*') {
+            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '/' {
+                break;
+            }
+            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '*' {
+                // Skip inline `/* ... */` block comments; break only if unclosed or trailing
+                let mut k = i + 2;
+                let mut add_col = 1usize; // `chars[i + 1]` (`*`)
+                let mut found_end = false;
+                while k + 1 < chars.len() {
+                    if chars[k] == '*' && chars[k + 1] == '/' {
+                        add_col += 2;
+                        k += 2;
+                        found_end = true;
+                        break;
+                    }
+                    add_col += if chars[k] == '\t' { 4 } else { 1 };
+                    k += 1;
+                }
+                if found_end && chars[k..].iter().any(|ch| !ch.is_whitespace()) {
+                    col += add_col;
+                    i = k;
+                    continue;
+                }
                 break;
             }
             match c {
@@ -3593,7 +3951,14 @@ fn wrap_single_long_line_style(
                         fallback_comma = Some((i + 1, depth));
                     }
                 }
-                '|' | '&' if i + 2 < chars.len() && i > 0 && chars[i - 1] == ' ' && chars[i + 1] == c && chars[i + 2] == ' ' => {
+                '|' | '&'
+                    if i + 2 < chars.len()
+                        && i > 0
+                        && chars[i - 1] == ' '
+                        && chars[i + 1] == c
+                        && chars[i + 2] == ' '
+                        && chars[..i].iter().any(|ch| !ch.is_whitespace()) =>
+                {
                     if col + 2 <= target_len {
                         match best_logic {
                             None => best_logic = Some((i + 2, depth)),
@@ -3610,6 +3975,7 @@ fn wrap_single_long_line_style(
                 }
                 _ => {}
             }
+            i += 1;
         }
 
         let comma_cand = best_comma.or(fallback_comma);
@@ -3677,20 +4043,25 @@ fn format_long_lines(file: &mut String, target_len: usize, style: Style) {
             in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
             continue;
         }
-        let mut new_lines = wrap_single_long_line(line, target_len, style);
-        if matches!(style, Style::KnR) && !new_lines.is_empty() {
-            let first_trim = new_lines[0].trim_start();
+        let mut line_cow = Cow::Borrowed(line);
+        if matches!(style, Style::KnR) {
+            let first_trim = line.trim_start();
             if first_trim == "else" || first_trim.starts_with("else ") {
-                let else_tabs = new_lines[0].chars().take_while(|&c| c == '\t').count();
-                if let Some(prev) = wrapped.last_mut() {
-                    let prev_tabs = prev.chars().take_while(|&c| c == '\t').count();
-                    if prev_tabs == else_tabs && prev.trim() == "}" {
-                        *prev = format!("{} {}", prev, first_trim);
-                        new_lines.remove(0);
-                    }
+                let else_tabs = line.chars().take_while(|&c| c == '\t').count();
+                let merge_with_prev = wrapped
+                    .last()
+                    .map(|prev| {
+                        let prev_tabs = prev.chars().take_while(|&c| c == '\t').count();
+                        prev_tabs == else_tabs && prev.trim() == "}"
+                    })
+                    .unwrap_or(false);
+                if merge_with_prev {
+                    let prev = wrapped.pop().unwrap();
+                    line_cow = Cow::Owned(format!("{} {}", prev, first_trim));
                 }
             }
         }
+        let new_lines = wrap_single_long_line(&line_cow, target_len, style);
         wrapped.extend(new_lines);
     }
     *file = wrapped.join("\n").trim().to_string() + "\n";
