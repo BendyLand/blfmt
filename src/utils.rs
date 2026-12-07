@@ -310,6 +310,52 @@ pub fn join_expr_parts<'a>(parts: &[Cow<'a, str>]) -> String {
     out
 }
 
+pub fn push_tail_comment<'a>(
+    parts: &mut Vec<Cow<'a, str>>,
+    force_newline_next: &mut bool,
+    comment: &str,
+    start_byte: usize,
+    end_byte: usize,
+    src: &str,
+) {
+    let clean_comment = comment
+        .trim_start_matches(COMMENT_OFFSET_SENTINEL)
+        .trim_start_matches(COMMENT_COL0_SENTINEL);
+    let is_line_comment = clean_comment.trim_start().starts_with("//");
+    let has_after = has_code_after_on_line(end_byte, src);
+
+    if !*force_newline_next {
+        if let Some(gap) = trailing_comment_gap(start_byte, src) {
+            if let Some(last) = parts.last_mut() {
+                let s = last.to_mut();
+                while s.ends_with(' ') || s.ends_with('\t') {
+                    s.pop();
+                }
+                s.push_str(gap);
+                s.push_str(clean_comment);
+                *force_newline_next = is_line_comment || !has_after;
+                return;
+            }
+        }
+    }
+
+    parts.push(Cow::Owned(format!("\n{}", comment)));
+    *force_newline_next = is_line_comment || !has_after;
+}
+
+pub fn push_tail_clause<'a>(
+    parts: &mut Vec<Cow<'a, str>>,
+    force_newline_next: &mut bool,
+    clause: String,
+) {
+    if *force_newline_next {
+        parts.push(Cow::Owned(format!("\n{}", clause)));
+        *force_newline_next = false;
+    } else {
+        parts.push(Cow::Owned(clause));
+    }
+}
+
 pub fn append_error_token(result: &mut String, error: &str, end_byte: usize, src: &str) {
     if result
         .chars()
@@ -374,9 +420,255 @@ pub fn has_embedded_preproc_directive(raw: &str) -> bool {
     raw.lines().any(|l| l.trim_start().starts_with('#'))
 }
 
+pub fn find_matching_brace_and_semi(
+    src: &str,
+    open_brace_byte: usize,
+    limit_byte: usize,
+) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let limit = limit_byte.min(bytes.len());
+    if open_brace_byte >= limit || bytes[open_brace_byte] != b'{' {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_brace_byte;
+    while i < limit {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < limit {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < limit && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < limit {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'R' && i + 1 < limit && bytes[i + 1] == b'"' {
+            let prev_is_ident = i > 0 && {
+                let p = bytes[i - 1];
+                (p.is_ascii_alphanumeric() || p == b'_') && !matches!(p, b'L' | b'u' | b'U')
+            };
+            if !prev_is_ident {
+                let delim_start = i + 2;
+                let mut d_end = delim_start;
+                while d_end < limit
+                    && d_end - delim_start <= 16
+                    && !matches!(bytes[d_end], b'(' | b')' | b'\\' | b' ' | b'\t' | b'\n' | b'\r')
+                {
+                    d_end += 1;
+                }
+                if d_end < limit && bytes[d_end] == b'(' {
+                    let delim = &bytes[delim_start..d_end];
+                    let mut k = d_end + 1;
+                    let mut closed = false;
+                    while k + delim.len() < limit {
+                        if bytes[k] == b')'
+                            && &bytes[k + 1..k + 1 + delim.len()] == delim
+                            && bytes.get(k + 1 + delim.len()) == Some(&b'"')
+                        {
+                            i = k + 2 + delim.len();
+                            closed = true;
+                            break;
+                        }
+                        k += 1;
+                    }
+                    if closed {
+                        continue;
+                    }
+                }
+            }
+        }
+        if b == b'"' {
+            i += 1;
+            while i < limit {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' {
+            let is_digit_sep = i > 0 && bytes[i - 1].is_ascii_alphanumeric() && {
+                let mut p = i - 1;
+                while p > 0 && (bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_') {
+                    p -= 1;
+                }
+                let prefix = &bytes[p..i];
+                !matches!(prefix, b"L" | b"u" | b"U" | b"u8")
+            };
+            if !is_digit_sep {
+                i += 1;
+                while i < limit {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let close_b = i;
+                let mut j = i + 1;
+                while j < limit {
+                    if bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                        continue;
+                    }
+                    if bytes[j] == b'/' && j + 1 < limit && bytes[j + 1] == b'/' {
+                        j += 2;
+                        while j < limit && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                        continue;
+                    }
+                    if bytes[j] == b'/' && j + 1 < limit && bytes[j + 1] == b'*' {
+                        j += 2;
+                        while j + 1 < limit {
+                            if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                                j += 2;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                if j < limit && bytes[j] == b';' {
+                    return Some((close_b, j));
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_code_after_open_brace_on_line(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                return false;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn update_preproc_init_brace_stack(s: &str, stack: &mut Vec<bool>) {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                break;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' {
+            let is_digit_sep = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+            if !is_digit_sep {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b'{' {
+            let is_block = !has_code_after_open_brace_on_line(&s[i + 1..]);
+            stack.push(is_block);
+        } else if b == b'}' {
+            stack.pop();
+        }
+        i += 1;
+    }
+}
+
 pub fn format_preproc_initializer_list(raw: &str) -> String {
     let mut out = Vec::<String>::new();
-    let mut depth: usize = 0;
+    let mut brace_stack = Vec::<bool>::new();
     let mut in_block_comment = false;
     let mut in_macro_cont = false;
     let src_lines: Vec<&str> = raw.lines().collect();
@@ -405,40 +697,41 @@ pub fn format_preproc_initializer_list(raw: &str) -> String {
         }
         if trimmed.starts_with("/*") && !trimmed.contains("*/") {
             in_block_comment = true;
-            out.push(format!("{}{}", "\t".repeat(depth), trimmed));
+            out.push(format!("{}{}", "\t".repeat(brace_stack.len()), trimmed));
             continue;
         }
         if idx == 0 && trimmed.starts_with('{') && trimmed.len() > 1 && !trimmed.ends_with('}') {
             out.push("{".to_string());
-            depth += 1;
+            brace_stack.push(true);
             let rest = trimmed[1..].trim();
             if !rest.is_empty() {
                 let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(rest.to_string()), ',');
-                out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
-                let (opens, closes) = count_unquoted_braces(rest);
-                depth = (depth + opens).saturating_sub(closes);
+                out.push(format!("{}{}", "\t".repeat(brace_stack.len()), cleaned.trim_end()));
+                update_preproc_init_brace_stack(rest, &mut brace_stack);
             }
             continue;
         }
-        let mut cur = trimmed;
+        let cur = trimmed;
         if idx + 1 == src_lines.len() && cur.ends_with('}') && cur.len() > 1 && !cur.starts_with('{') {
             let before = cur[..cur.len() - 1].trim();
             if !before.is_empty() {
                 let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(before.to_string()), ',');
-                out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
-                let (opens, closes) = count_unquoted_braces(before);
-                depth = (depth + opens).saturating_sub(closes);
+                out.push(format!("{}{}", "\t".repeat(brace_stack.len()), cleaned.trim_end()));
+                update_preproc_init_brace_stack(before, &mut brace_stack);
             }
-            depth = depth.saturating_sub(1);
-            out.push(format!("{}}}", "\t".repeat(depth)));
+            brace_stack.pop();
+            out.push(format!("{}}}", "\t".repeat(brace_stack.len())));
             continue;
         }
-        let leading_closes = cur.bytes().take_while(|&b| b == b'}').count();
-        depth = depth.saturating_sub(leading_closes);
+        let mut leading_closes = 0usize;
+        while leading_closes < cur.len() && cur.as_bytes()[leading_closes] == b'}' {
+            brace_stack.pop();
+            leading_closes += 1;
+        }
+        let indent_tabs = brace_stack.len();
         let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(cur.to_string()), ',');
-        out.push(format!("{}{}", "\t".repeat(depth), cleaned.trim_end()));
-        let (opens, closes) = count_unquoted_braces(&cur[leading_closes..]);
-        depth = (depth + opens).saturating_sub(closes);
+        out.push(format!("{}{}", "\t".repeat(indent_tabs), cleaned.trim_end()));
+        update_preproc_init_brace_stack(&cur[leading_closes..], &mut brace_stack);
     }
     out.join("\n")
 }
@@ -1798,10 +2091,12 @@ enum IndentBraceKind {
     ChainOpen,
 }
 
-fn scan_line_brace_balance(code: &str) -> (usize, usize) {
+fn scan_line_brace_balance(code: &str) -> (usize, usize, usize) {
     let chars: Vec<char> = code.chars().collect();
     let mut leading_closes = 0usize;
+    let mut trailing_closes = 0usize;
     let mut unmatched_opens = 0usize;
+    let mut seen_non_close_code = false;
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
@@ -1819,11 +2114,13 @@ fn scan_line_brace_balance(code: &str) -> (usize, usize) {
             continue;
         }
         if c == '"' && !in_char {
+            seen_non_close_code = true;
             in_string = !in_string;
             i += 1;
             continue;
         }
         if c == '\'' && !in_string {
+            seen_non_close_code = true;
             in_char = !in_char;
             i += 1;
             continue;
@@ -1846,18 +2143,23 @@ fn scan_line_brace_balance(code: &str) -> (usize, usize) {
                 }
             }
             if c == '{' {
+                seen_non_close_code = true;
                 unmatched_opens += 1;
             } else if c == '}' {
                 if unmatched_opens > 0 {
                     unmatched_opens -= 1;
-                } else {
+                } else if !seen_non_close_code {
                     leading_closes += 1;
+                } else {
+                    trailing_closes += 1;
                 }
+            } else if !c.is_whitespace() {
+                seen_non_close_code = true;
             }
         }
         i += 1;
     }
-    (leading_closes, unmatched_opens)
+    (leading_closes, trailing_closes, unmatched_opens)
 }
 
 fn ends_with_expr_continuation_op(code_part: &str) -> bool {
@@ -2041,7 +2343,7 @@ fn fix_indentation_levels(file: &mut String) {
                 } else {
                     pending_no_indent_brace = true;
                 }
-            } else if code_part.starts_with("extern \"") && code_part.ends_with('{') {
+            } else if code_part.starts_with("extern \"") && skip_leading_extern_linkage(code_part).trim() == "{" {
                 expr_cont_active = false;
                 let current_level = detect_indentation(line);
                 result.push(fix_indentation(line, current_level, indent_level));
@@ -2050,11 +2352,11 @@ fn fix_indentation_levels(file: &mut String) {
                     in_block_comment = true;
                 }
                 continue;
-            } else if code_part.starts_with("extern \"") && !code_part.contains(';') && !code_part.ends_with("{}") {
+            } else if code_part.starts_with("extern \"") && skip_leading_extern_linkage(code_part).is_empty() {
                 pending_no_indent_brace = true;
             }
 
-            let (leading_closes, unmatched_opens) = scan_line_brace_balance(code_part);
+            let (leading_closes, trailing_closes, unmatched_opens) = scan_line_brace_balance(code_part);
             if leading_closes > 0 {
                 expr_cont_active = false;
             }
@@ -2103,6 +2405,21 @@ fn fix_indentation_levels(file: &mut String) {
             let current_level = detect_indentation(line);
             result.push(fix_indentation(line, current_level, target_indent));
 
+            for _ in 0..trailing_closes {
+                expr_cont_active = false;
+                match brace_stack.pop().unwrap_or(IndentBraceKind::Normal) {
+                    IndentBraceKind::Normal => {
+                        if indent_level > 0 {
+                            indent_level -= 1;
+                        }
+                    }
+                    IndentBraceKind::NoIndent | IndentBraceKind::CaseBlock => {}
+                    IndentBraceKind::ChainOpen => {
+                        indent_level = indent_level.saturating_sub(2);
+                    }
+                }
+            }
+
             if unmatched_opens > 0 {
                 expr_cont_active = false;
                 for idx_open in 0..unmatched_opens {
@@ -2120,7 +2437,11 @@ fn fix_indentation_levels(file: &mut String) {
                     }
                 }
             } else {
-                if code_part != "{" && !code_part.starts_with("namespace") && !code_part.starts_with("inline namespace") && !code_part.starts_with("extern \"") {
+                if code_part != "{"
+                    && !code_part.starts_with("namespace")
+                    && !code_part.starts_with("inline namespace")
+                    && !(code_part.starts_with("extern \"") && skip_leading_extern_linkage(code_part).is_empty())
+                {
                     pending_no_indent_brace = false;
                 }
                 if ends_with_expr_continuation_op(code_part) && (has_trailing_comment || expr_cont_active) {
@@ -2367,7 +2688,7 @@ fn remove_blank_lines_from_blocks(file: &mut String) {
             let is_ns_or_extern = prev_non_empty.starts_with("namespace ")
                 || prev_non_empty == "namespace"
                 || prev_non_empty.starts_with("inline namespace ")
-                || prev_non_empty.starts_with("extern \"");
+                || (prev_non_empty.starts_with("extern \"") && skip_leading_extern_linkage(prev_non_empty).is_empty());
             let is_type_def = prev_non_empty.starts_with("class ")
                 || prev_non_empty.starts_with("struct ")
                 || prev_non_empty.starts_with("typedef struct")
@@ -4211,7 +4532,12 @@ fn wrap_single_long_line_style(
                 break;
             }
             output.push(left.trim_end().to_string());
-            current = format!("{}{}", cont_indent, right_trimmed);
+            let next_indent = if right_trimmed.starts_with('}') {
+                "\t".repeat(base_tabs)
+            } else {
+                cont_indent.clone()
+            };
+            current = format!("{}{}", next_indent, right_trimmed);
             if rec_depth < 4 && !has_top_level_logical_op(strip_trailing_comment(&current)) {
                 if display_width(strip_trailing_comment(&current)) > target_len {
                     if let Some(expanded) = try_expand_paren_call(&current, target_len, rec_depth + 1) {
@@ -4351,7 +4677,31 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
         let mut end = true;
         let mut in_macro_cont = false;
         let mut in_macro_block_comment = false;
+        let mut in_block_comment = false;
+        let mut raw_end: Option<String> = None;
         for (i, &line) in lines.iter().enumerate() {
+            if let Some(ref end_pat) = raw_end {
+                if !end {
+                    parts.push(Cow::Owned(std::mem::take(&mut temp)));
+                    end = true;
+                }
+                parts.push(Cow::Borrowed(line));
+                if line.contains(end_pat) {
+                    raw_end = None;
+                }
+                continue;
+            }
+            if in_block_comment {
+                if !end {
+                    parts.push(Cow::Owned(std::mem::take(&mut temp)));
+                    end = true;
+                }
+                parts.push(Cow::Borrowed(line));
+                if line.contains("*/") {
+                    in_block_comment = false;
+                }
+                continue;
+            }
             if in_macro_cont {
                 parts.push(Cow::Borrowed(line));
                 if in_macro_block_comment {
@@ -4364,11 +4714,22 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                 in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
                 continue;
             }
-            let t_start = line.trim_start();
+            let t_start = line_trimmed_for_comment_check(line);
             if t_start.starts_with('#') {
                 parts.push(Cow::Borrowed(line));
                 in_macro_block_comment = has_unclosed_block_comment(t_start);
                 in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
+                continue;
+            }
+            if t_start.starts_with("//") || t_start.starts_with("/*") || t_start.starts_with('*') {
+                if !end {
+                    parts.push(Cow::Owned(std::mem::take(&mut temp)));
+                    end = true;
+                }
+                parts.push(Cow::Borrowed(line));
+                if has_unclosed_block_comment(line) {
+                    in_block_comment = true;
+                }
                 continue;
             }
             let is_switch_kw = |s: &str| {
@@ -4406,6 +4767,12 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                 continue;
             }
             parts.push(Cow::Borrowed(line));
+            if has_unclosed_block_comment(line) {
+                in_block_comment = true;
+            }
+            if let Some(end_pat) = find_raw_string_end_delim(line) {
+                raw_end = Some(end_pat);
+            }
         }
         parts.join("\n")
     };
@@ -4418,7 +4785,23 @@ fn shift_back_preproc_lines(file: &mut String) {
         let mut parts: Vec<&str> = Vec::new();
         let mut in_macro_cont = false;
         let mut in_macro_block_comment = false;
+        let mut in_block_comment = false;
+        let mut raw_end: Option<String> = None;
         for line in lines {
+            if let Some(ref end_pat) = raw_end {
+                parts.push(line);
+                if line.contains(end_pat) {
+                    raw_end = None;
+                }
+                continue;
+            }
+            if in_block_comment {
+                parts.push(line);
+                if line.contains("*/") {
+                    in_block_comment = false;
+                }
+                continue;
+            }
             if in_macro_cont {
                 parts.push(line);
                 if in_macro_block_comment {
@@ -4433,18 +4816,27 @@ fn shift_back_preproc_lines(file: &mut String) {
             }
             let trimmed = line_trimmed_for_comment_check(line);
             let code_only = strip_trailing_comment(line);
+            let code_trimmed = code_only.trim_end();
             if trimmed.starts_with('#') {
                 parts.push(line.trim_start());
                 in_macro_block_comment = has_unclosed_block_comment(trimmed);
                 in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
+                continue;
             } else if !trimmed.starts_with("//")
                 && !trimmed.starts_with("/*")
                 && !trimmed.starts_with('*')
-                && code_only.trim_end().ends_with(':')
+                && code_trimmed.ends_with(':')
+                && !code_trimmed.ends_with("::")
             {
                 parts.push(remove_single_tab(line));
             } else {
                 parts.push(line);
+            }
+            if has_unclosed_block_comment(line) {
+                in_block_comment = true;
+            }
+            if let Some(end_pat) = find_raw_string_end_delim(line) {
+                raw_end = Some(end_pat);
             }
         }
         parts.join("\n")

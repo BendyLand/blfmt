@@ -182,6 +182,124 @@ pub fn find_comment_ref_byte<L: AstLang>(ctx: &L, root: Node, src: &str) -> (Opt
     (None, false)
 }
 
+pub fn try_recover_preproc_interrupted_init_decl<L: AstLang>(
+    ctx: &L,
+    root: Node,
+    children: &[Node],
+    idx: usize,
+    src: &str,
+) -> Option<(String, usize)> {
+    let node = children[idx];
+    if node.grammar_name() != "ERROR" {
+        return None;
+    }
+    let err_raw = &src[node.start_byte()..node.end_byte()];
+    let trimmed_err = err_raw.trim_end();
+    if !trimmed_err.ends_with('{') {
+        return None;
+    }
+    let open_brace_b = node.start_byte() + trimmed_err.len() - 1;
+    let before_brace = trimmed_err[..trimmed_err.len() - 1].trim_end();
+    if !before_brace.ends_with('=')
+        || before_brace.ends_with("==")
+        || before_brace.ends_with("!=")
+        || before_brace.ends_with("<=")
+        || before_brace.ends_with(">=")
+    {
+        return None;
+    }
+
+    let (close_brace_b, semi_b) = utils::find_matching_brace_and_semi(src, open_brace_b, root.end_byte())?;
+    let init_raw = &src[open_brace_b..=close_brace_b];
+    if !utils::has_embedded_preproc_directive(init_raw) {
+        return None;
+    }
+
+    let head_trimmed = before_brace.trim();
+    let head_formatted = {
+        let wrapped_decl = format!("{{\n{} 0;\n}}", head_trimmed);
+        let decl_tree = ctx.parse_wrapped_block(&wrapped_decl);
+        let decl_root = decl_tree.root_node();
+        let mut parsed_head = None;
+        for ch in decl_root.children(&mut decl_root.walk()) {
+            if ch.grammar_name() == "compound_statement" {
+                for inner in ch.named_children(&mut ch.walk()) {
+                    if inner.grammar_name() == "declaration" {
+                        let fmt_decl = handle_declaration(ctx, inner, &wrapped_decl);
+                        if let Some(stripped) = fmt_decl.strip_suffix(" 0;") {
+                            parsed_head = Some(stripped.to_string());
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        parsed_head.unwrap_or_else(|| utils::normalize_inline_error_chunk(head_trimmed))
+    };
+
+    let init_formatted = utils::format_preproc_initializer_list(init_raw);
+    let mut full_decl = utils::add_all_leading_tabs(&format!("{} {};", head_formatted, init_formatted));
+
+    let mut end_idx = idx;
+    while end_idx + 1 < children.len() && children[end_idx + 1].start_byte() <= semi_b {
+        end_idx += 1;
+    }
+
+    let last_child = children[end_idx];
+    if last_child.end_byte() <= semi_b + 1 {
+        return Some((format!("{}\n", full_decl), end_idx));
+    }
+
+    let mut tail_start_b = semi_b + 1;
+    let rest_in_child = &src[tail_start_b..last_child.end_byte()];
+    if let Some(nl_rel) = rest_in_child.find('\n') {
+        let same_line = &rest_in_child[..nl_rel];
+        let trimmed_same = same_line.trim();
+        if trimmed_same.is_empty() {
+            tail_start_b += nl_rel + 1;
+        } else if trimmed_same.starts_with("//")
+            || (trimmed_same.starts_with("/*") && trimmed_same.ends_with("*/") && !trimmed_same[2..trimmed_same.len() - 2].contains("*/"))
+        {
+            full_decl.push(' ');
+            full_decl.push_str(trimmed_same);
+            tail_start_b += nl_rel + 1;
+        }
+    }
+
+    let mut tail_slice = &src[tail_start_b..last_child.end_byte()];
+    let root_has_missing_close = children[end_idx + 1..]
+        .iter()
+        .any(|c| c.grammar_name() == "}" && c.is_missing());
+    if root_has_missing_close && tail_slice.trim_end().ends_with('}') {
+        let t = tail_slice.trim_end();
+        tail_slice = &t[..t.len() - 1];
+    }
+
+    if tail_slice.trim().is_empty() {
+        return Some((format!("{}\n", full_decl), end_idx));
+    }
+
+    let wrapped = format!("{{\n{}\n}}", tail_slice);
+    let tree = ctx.parse_wrapped_block(&wrapped);
+    let t_root = tree.root_node();
+    let mut compound_opt = None;
+    for ch in t_root.children(&mut t_root.walk()) {
+        if ch.grammar_name() == "compound_statement" {
+            compound_opt = Some(ch);
+            break;
+        }
+    }
+    let compound = compound_opt?;
+    let formatted_compound = handle_compound_statement(ctx, compound, &wrapped);
+    let inner = formatted_compound
+        .strip_prefix("{\n")
+        .unwrap_or(&formatted_compound)
+        .strip_suffix('}')
+        .unwrap_or(&formatted_compound);
+    Some((format!("{}\n{}", full_decl, inner), end_idx))
+}
+
 pub fn try_split_leading_statement_macro<L: AstLang>(ctx: &L, children: &[Node], idx: usize, src: &str) -> Option<(String, usize)> {
     let node = children[idx];
     if node.start_position().row >= node.end_position().row {
@@ -419,6 +537,13 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
     let mut idx = 0usize;
     while idx < children.len() {
         let node = children[idx];
+        if node.grammar_name() == "ERROR" {
+            if let Some((recovered_out, new_end_idx)) = try_recover_preproc_interrupted_init_decl(ctx, root, &children, idx, src) {
+                result += &recovered_out;
+                idx = new_end_idx + 1;
+                continue;
+            }
+        }
         if matches!(
             node.grammar_name(),
             "function_definition" | "declaration" | "expression_statement" | "ERROR"
@@ -589,8 +714,13 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 let _ = write!(result, "\t{}\n", type_definition);
             },
             "struct_specifier" => {
-                let struct_specifier = handle_struct_specifier(ctx, node, src);
-                let _ = write!(result, "\t{}\n", struct_specifier);
+                let mut struct_specifier = handle_struct_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    struct_specifier.push(';');
+                }
+                struct_specifier = utils::add_all_leading_tabs(&struct_specifier);
+                let _ = write!(result, "{}\n", struct_specifier);
             },
             "init_declarator" => {
                 let init_declarator = handle_init_declarator(ctx, node, src);
@@ -651,16 +781,31 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 let _ = write!(result, "{}\n", static_assert_declaration);
             },
             "union_specifier" => {
-                let union_specifier = handle_union_specifier(ctx, node, src);
-                let _ = write!(result, "\t{}\n", union_specifier);
+                let mut union_specifier = handle_union_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    union_specifier.push(';');
+                }
+                union_specifier = utils::add_all_leading_tabs(&union_specifier);
+                let _ = write!(result, "{}\n", union_specifier);
             },
             "enum_specifier" => {
-                let enum_specifier = handle_enum_specifier(ctx, node, src);
-                let _ = write!(result, "\t{}\n", enum_specifier);
+                let mut enum_specifier = handle_enum_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    enum_specifier.push(';');
+                }
+                enum_specifier = utils::add_all_leading_tabs(&enum_specifier);
+                let _ = write!(result, "{}\n", enum_specifier);
             },
             "class_specifier" => {
-                let class_specifier = lang_node(ctx, node, src);
-                let _ = write!(result, "\t{}\n", class_specifier);
+                let mut class_specifier = lang_node(ctx, node, src).into_owned();
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    class_specifier.push(';');
+                }
+                class_specifier = utils::add_all_leading_tabs(&class_specifier);
+                let _ = write!(result, "{}\n", class_specifier);
             },
             "throw_statement" => {
                 let throw_statement = lang_node(ctx, node, src);
@@ -696,7 +841,11 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
             "false" => {
                 dbg!(node.utf8_text(src.as_bytes()).unwrap());
             },
-            ";" => result += ";",
+            ";" => {
+                if !node.is_missing() {
+                    result += "\t;\n";
+                }
+            },
             "{" => result += "{\n",
             "}" => result += "}",
             _ => println!("Unknown grammar name 2: {}\n", node.grammar_name()),
@@ -1256,7 +1405,7 @@ pub fn handle_block_function_definition<L: AstLang>(ctx: &L, root: Node, src: &s
     };
     if is_macro_loop {
         let mut header = String::new();
-        let mut mid_comments = Vec::<(String, usize)>::new();
+        let mut mid_comments = Vec::<(String, usize, usize)>::new();
         let mut body_str = String::new();
         let mut seen_decl = false;
         let mut seen_body = false;
@@ -1284,7 +1433,7 @@ pub fn handle_block_function_definition<L: AstLang>(ctx: &L, root: Node, src: &s
                 "comment" => {
                     let comment = handle_comment(ctx, node, src);
                     if seen_decl && !seen_body {
-                        mid_comments.push((comment, node.start_byte()));
+                        mid_comments.push((comment, node.start_byte(), node.end_byte()));
                     } else {
                         utils::append_expr_comment(&mut header, &comment, node.start_byte(), node.end_byte(), src);
                     }
@@ -1734,6 +1883,13 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
     let mut idx = 0usize;
     while idx < children.len() {
         let node = children[idx];
+        if node.grammar_name() == "ERROR" {
+            if let Some((recovered_out, new_end_idx)) = try_recover_preproc_interrupted_init_decl(ctx, root, &children, idx, src) {
+                parts.push(Cow::from(recovered_out.trim_end_matches('\n').to_string()));
+                idx = new_end_idx + 1;
+                continue;
+            }
+        }
         if matches!(
             node.grammar_name(),
             "function_definition" | "declaration" | "expression_statement" | "ERROR"
@@ -1905,20 +2061,40 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 parts.push(Cow::from(format!("\t{}", type_definition)));
             },
             "struct_specifier" => {
-                let struct_specifier = handle_struct_specifier(ctx, node, src);
-                parts.push(Cow::from(format!("\t{}", struct_specifier)));
+                let mut struct_specifier = handle_struct_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    struct_specifier.push(';');
+                }
+                struct_specifier = utils::add_all_leading_tabs(&struct_specifier);
+                parts.push(Cow::from(struct_specifier));
             },
             "union_specifier" => {
-                let union_specifier = handle_union_specifier(ctx, node, src);
-                parts.push(Cow::from(format!("\t{}", union_specifier)));
+                let mut union_specifier = handle_union_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    union_specifier.push(';');
+                }
+                union_specifier = utils::add_all_leading_tabs(&union_specifier);
+                parts.push(Cow::from(union_specifier));
             },
             "enum_specifier" => {
-                let enum_specifier = handle_enum_specifier(ctx, node, src);
-                parts.push(Cow::from(format!("\t{}", enum_specifier)));
+                let mut enum_specifier = handle_enum_specifier(ctx, node, src);
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    enum_specifier.push(';');
+                }
+                enum_specifier = utils::add_all_leading_tabs(&enum_specifier);
+                parts.push(Cow::from(enum_specifier));
             },
             "class_specifier" => {
-                let class_specifier = lang_node(ctx, node, src);
-                parts.push(Cow::from(format!("\t{}", class_specifier)));
+                let mut class_specifier = lang_node(ctx, node, src).into_owned();
+                if idx < children.len() && children[idx].grammar_name() == ";" && !children[idx].is_missing() {
+                    idx += 1;
+                    class_specifier.push(';');
+                }
+                class_specifier = utils::add_all_leading_tabs(&class_specifier);
+                parts.push(Cow::from(class_specifier));
             },
             "do_statement" => {
                 let mut do_statement = handle_do_statement(ctx, node, src);
@@ -1988,7 +2164,11 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                     parts.push(Cow::from(indented));
                 }
             },
-            ";" => parts.push(Cow::Borrowed(";")),
+            ";" => {
+                if !node.is_missing() {
+                    parts.push(Cow::Borrowed("\t;"));
+                }
+            },
             "{" => parts.push(Cow::Borrowed("{")),
             "}" => parts.push(Cow::Borrowed("}")),
             _ => println!("You shouldn't be here (inner_compound_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
@@ -2112,9 +2292,14 @@ pub fn handle_call_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
     return result;
 }
 
+enum ControlTailItem {
+    Comment(String, usize, usize),
+    Clause(String),
+}
+
 pub fn format_control_flow_body(
     header: &str,
-    mid_comments: &[(String, usize)],
+    mid_comments: &[(String, usize, usize)],
     body_kind: &str,
     body_str: &str,
     allow_else_if: bool,
@@ -2144,17 +2329,17 @@ pub fn format_control_flow_body(
         }
         let mut parts = Vec::<Cow<'_, str>>::new();
         parts.push(Cow::Borrowed(header));
-        for (comment, start_b) in mid_comments {
-            utils::push_expr_comment(&mut parts, comment, *start_b, *start_b + comment.len(), src);
+        for (comment, start_b, end_b) in mid_comments {
+            utils::push_expr_comment(&mut parts, comment, *start_b, *end_b, src);
         }
         if !body_str.is_empty() {
             parts.push(Cow::Borrowed(body_str));
         }
-        return parts.join(" ");
+        return utils::join_expr_parts(&parts);
     }
 
     let mut out = format!("{} {{", header);
-    for (comment, start_b) in mid_comments {
+    for (comment, start_b, _end_b) in mid_comments {
         if !out.contains('\n') {
             if let Some(gap) = utils::trailing_comment_gap(*start_b, src) {
                 let clean = comment
@@ -2192,22 +2377,27 @@ pub fn format_control_flow_body(
 
 pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
     let mut header_parts = Vec::<Cow<'_, str>>::new();
-    let mut mid_comments = Vec::<(String, usize)>::new();
+    let mut mid_comments = Vec::<(String, usize, usize)>::new();
     let mut body_kind = "";
     let mut body_str = String::new();
     let mut seen_cond = false;
     let mut seen_body = false;
-    let mut tail_parts = Vec::<Cow<'_, str>>::new();
+    let mut tail_items = Vec::<ControlTailItem>::new();
 
     for node in root.children(&mut root.walk()) {
         let kind = node.grammar_name();
         match kind {
             "if" => header_parts.push(Cow::Borrowed("if")),
             "constexpr" => header_parts.push(Cow::Borrowed("constexpr")),
+            "consteval" => {
+                seen_cond = true;
+                header_parts.push(Cow::Borrowed("consteval"));
+            },
+            "!" if !seen_cond => header_parts.push(Cow::Borrowed("!")),
             "parenthesized_expression" if !seen_cond => {
                 seen_cond = true;
                 let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
-                header_parts.push(Cow::from(parenthesized_expression));
+                header_parts.push(Cow::Owned(parenthesized_expression));
             },
             "condition_clause" if !seen_cond => {
                 seen_cond = true;
@@ -2219,14 +2409,14 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 if !seen_cond {
                     utils::push_expr_comment(&mut header_parts, &comment, node.start_byte(), node.end_byte(), src);
                 } else if !seen_body {
-                    mid_comments.push((comment, node.start_byte()));
+                    mid_comments.push((comment, node.start_byte(), node.end_byte()));
                 } else {
-                    utils::push_expr_comment(&mut tail_parts, &comment, node.start_byte(), node.end_byte(), src);
+                    tail_items.push(ControlTailItem::Comment(comment, node.start_byte(), node.end_byte()));
                 }
             },
             "else_clause" => {
                 let else_clause = handle_else_clause(ctx, node, src);
-                tail_parts.push(Cow::from(else_clause));
+                tail_items.push(ControlTailItem::Clause(else_clause));
             },
             "compound_statement" => {
                 seen_body = true;
@@ -2298,6 +2488,18 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
                 body_kind = if has_compound { "compound_statement" } else { kind };
                 body_str = handle_attributed_statement(ctx, node, src);
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                if !seen_cond {
+                    header_parts.push(Cow::Owned(err));
+                } else if !seen_body {
+                    seen_body = true;
+                    body_kind = kind;
+                    body_str = err;
+                } else {
+                    tail_items.push(ControlTailItem::Clause(err));
+                }
             },
             ";" => {
                 seen_body = true;
@@ -2308,23 +2510,33 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
         }
     }
 
-    let header = header_parts.join(" ");
+    let header = utils::join_expr_parts(&header_parts);
     let first = format_control_flow_body(&header, &mid_comments, body_kind, &body_str, false, src);
-    if tail_parts.is_empty() {
+    if tail_items.is_empty() {
         return first;
     }
-    let mut all = Vec::<Cow<'_, str>>::with_capacity(1 + tail_parts.len());
+    let mut all = Vec::<Cow<'_, str>>::with_capacity(1 + tail_items.len());
     all.push(Cow::Owned(first));
-    all.extend(tail_parts);
-    all.join(" ")
+    let mut force_newline_next = false;
+    for item in tail_items {
+        match item {
+            ControlTailItem::Comment(comment, start_b, end_b) => {
+                utils::push_tail_comment(&mut all, &mut force_newline_next, &comment, start_b, end_b, src);
+            },
+            ControlTailItem::Clause(clause) => {
+                utils::push_tail_clause(&mut all, &mut force_newline_next, clause);
+            },
+        }
+    }
+    utils::join_expr_parts(&all)
 }
 
 pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut mid_comments = Vec::<(String, usize)>::new();
+    let mut mid_comments = Vec::<(String, usize, usize)>::new();
     let mut body_kind = "";
     let mut body_str = String::new();
     let mut seen_body = false;
-    let mut tail_parts = Vec::<Cow<'_, str>>::new();
+    let mut tail_items = Vec::<ControlTailItem>::new();
 
     for node in root.children(&mut root.walk()) {
         let kind = node.grammar_name();
@@ -2333,9 +2545,9 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 if !seen_body {
-                    mid_comments.push((comment, node.start_byte()));
+                    mid_comments.push((comment, node.start_byte(), node.end_byte()));
                 } else {
-                    utils::push_expr_comment(&mut tail_parts, &comment, node.start_byte(), node.end_byte(), src);
+                    tail_items.push(ControlTailItem::Comment(comment, node.start_byte(), node.end_byte()));
                 }
             },
             "compound_statement" => {
@@ -2408,6 +2620,16 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
                 let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
                 body_kind = if has_compound { "compound_statement" } else { kind };
                 body_str = handle_attributed_statement(ctx, node, src);
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                if !seen_body {
+                    seen_body = true;
+                    body_kind = kind;
+                    body_str = err;
+                } else {
+                    tail_items.push(ControlTailItem::Clause(err));
+                }
             },
             ";" => {
                 seen_body = true;
@@ -2419,13 +2641,23 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
     }
 
     let first = format_control_flow_body("else", &mid_comments, body_kind, &body_str, true, src);
-    if tail_parts.is_empty() {
+    if tail_items.is_empty() {
         return first;
     }
-    let mut all = Vec::<Cow<'_, str>>::with_capacity(1 + tail_parts.len());
+    let mut all = Vec::<Cow<'_, str>>::with_capacity(1 + tail_items.len());
     all.push(Cow::Owned(first));
-    all.extend(tail_parts);
-    all.join(" ")
+    let mut force_newline_next = false;
+    for item in tail_items {
+        match item {
+            ControlTailItem::Comment(comment, start_b, end_b) => {
+                utils::push_tail_comment(&mut all, &mut force_newline_next, &comment, start_b, end_b, src);
+            },
+            ControlTailItem::Clause(clause) => {
+                utils::push_tail_clause(&mut all, &mut force_newline_next, clause);
+            },
+        }
+    }
+    utils::join_expr_parts(&all)
 }
 
 pub fn handle_switch_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
@@ -2608,7 +2840,11 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
                 result.truncate(result.trim_end().len());
                 result += ":\n"
             },
-            ";" => result += ";",
+            ";" => {
+                if !node.is_missing() {
+                    result += "\t;\n";
+                }
+            },
             _ => println!("You shouldn't be here (cpp case_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
@@ -2638,7 +2874,7 @@ pub fn handle_goto_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
 
 pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
     let mut header_parts = Vec::<Cow<'_, str>>::new();
-    let mut mid_comments = Vec::<(String, usize)>::new();
+    let mut mid_comments = Vec::<(String, usize, usize)>::new();
     let mut body_kind = "";
     let mut body_str = String::new();
     let mut seen_cond = false;
@@ -2650,18 +2886,20 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "while" => header_parts.push(Cow::Borrowed("while")),
             "parenthesized_expression" if !seen_cond => {
                 seen_cond = true;
-                header_parts.push(Cow::from(handle_parenthesized_expression(ctx, node, src)));
+                let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
+                header_parts.push(Cow::Owned(parenthesized_expression));
             },
             "condition_clause" if !seen_cond => {
                 seen_cond = true;
-                header_parts.push(Cow::from(lang_node(ctx, node, src)));
+                let condition_clause = lang_node(ctx, node, src);
+                header_parts.push(Cow::from(condition_clause));
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 if !seen_cond {
                     utils::push_expr_comment(&mut header_parts, &comment, node.start_byte(), node.end_byte(), src);
                 } else if !seen_body {
-                    mid_comments.push((comment, node.start_byte()));
+                    mid_comments.push((comment, node.start_byte(), node.end_byte()));
                 }
             },
             "compound_statement" => {
@@ -2735,6 +2973,16 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 body_kind = if has_compound { "compound_statement" } else { kind };
                 body_str = handle_attributed_statement(ctx, node, src);
             },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                if !seen_cond {
+                    header_parts.push(Cow::Owned(err));
+                } else if !seen_body {
+                    seen_body = true;
+                    body_kind = kind;
+                    body_str = err;
+                }
+            },
             ";" => {
                 seen_body = true;
                 body_kind = kind;
@@ -2743,7 +2991,7 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             _ => println!("You shouldn't be here (cpp while_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    let header = header_parts.join(" ");
+    let header = utils::join_expr_parts(&header_parts);
     format_control_flow_body(&header, &mid_comments, body_kind, &body_str, false, src)
 }
 
@@ -4097,7 +4345,19 @@ pub fn handle_subscript_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 let conditional_expression = handle_conditional_expression(ctx, node, src);
                 result += &conditional_expression;
             },
-            "char_literal" if !L::IS_CPP => {
+            "string_literal" => {
+                let string_literal = handle_string_literal(ctx, node, src);
+                result += &string_literal;
+            },
+            "concatenated_string" => {
+                let concatenated_string = handle_concatenated_string(ctx, node, src);
+                result += &concatenated_string;
+            },
+            "raw_string_literal" if L::IS_CPP => {
+                let raw_string_literal = handle_raw_string_literal(node, src);
+                result += raw_string_literal;
+            },
+            "char_literal" => {
                 let char_literal = handle_char_literal(node, src);
                 result += &char_literal;
             },
@@ -5634,7 +5894,7 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
     }
     if vec.len() >= 2 {
         let mut last_body_kind = "";
-        let mut mid_comments = Vec::<(String, usize)>::new();
+        let mut mid_comments = Vec::<(String, usize, usize)>::new();
         let mut after_paren = false;
         for node in root.children(&mut root.walk()) {
             if node.grammar_name() == ")" {
@@ -5646,7 +5906,7 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             }
             if node.grammar_name() == "comment" {
                 if last_body_kind.is_empty() {
-                    mid_comments.push((handle_comment(ctx, node, src), node.start_byte()));
+                    mid_comments.push((handle_comment(ctx, node, src), node.start_byte(), node.end_byte()));
                 }
             } else {
                 last_body_kind = node.grammar_name();
@@ -7514,32 +7774,203 @@ pub fn handle_preproc_call<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
 }
 
 pub fn handle_do_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut pre_body_comments = Vec::<(String, usize, usize)>::new();
+    let mut post_body_comments = Vec::<(String, usize, usize)>::new();
+    let mut body_kind = "";
+    let mut body_str = String::new();
+    let mut seen_body = false;
+    let mut seen_while = false;
+    let mut cond_parts = Vec::<Cow<'_, str>>::new();
+    let mut has_semi = false;
+
     for node in root.children(&mut root.walk()) {
-        match node.grammar_name() {
-            "do" => result += "do ",
-            "while" => result += " while ",
-            ";" => result += ";",
-            "compound_statement" => {
-                let compound_statement = handle_compound_statement(ctx, node, src);
-                result += &compound_statement;
+        let kind = node.grammar_name();
+        match kind {
+            "do" => {},
+            "while" => seen_while = true,
+            ";" => {
+                if !seen_body && !seen_while {
+                    seen_body = true;
+                    body_kind = ";";
+                    body_str = ";".to_string();
+                } else {
+                    has_semi = true;
+                }
             },
-            "parenthesized_expression" => {
-                let parenthesized_expression = handle_parenthesized_expression(ctx, node, src);
-                result += &parenthesized_expression;
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                if !seen_body {
+                    pre_body_comments.push((comment, node.start_byte(), node.end_byte()));
+                } else if !seen_while {
+                    post_body_comments.push((comment, node.start_byte(), node.end_byte()));
+                } else {
+                    utils::push_expr_comment(&mut cond_parts, &comment, node.start_byte(), node.end_byte(), src);
+                }
+            },
+            "parenthesized_expression" if seen_while => {
+                cond_parts.push(Cow::Owned(handle_parenthesized_expression(ctx, node, src)));
+            },
+            "compound_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_compound_statement(ctx, node, src);
             },
             "expression_statement" => {
-                let expression_statement = handle_expression_statement(ctx, node, src);
-                result += &expression_statement;
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_expression_statement(ctx, node, src);
             },
             "attributed_statement" => {
-                let attributed_statement = handle_attributed_statement(ctx, node, src);
-                result += &attributed_statement;
+                seen_body = true;
+                let has_compound = node.children(&mut node.walk()).any(|c| c.grammar_name() == "compound_statement");
+                body_kind = if has_compound { "compound_statement" } else { kind };
+                body_str = handle_attributed_statement(ctx, node, src);
+            },
+            "if_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_if_statement(ctx, node, src);
+            },
+            "for_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_for_statement(ctx, node, src);
+            },
+            "for_range_loop" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "while_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_while_statement(ctx, node, src);
+            },
+            "do_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_do_statement(ctx, node, src);
+            },
+            "switch_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_switch_statement(ctx, node, src);
+            },
+            "try_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "return_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_return_statement(ctx, node, src);
+            },
+            "break_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = "break;".to_string();
+            },
+            "continue_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = "continue;".to_string();
+            },
+            "goto_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_goto_statement(ctx, node, src);
+            },
+            "throw_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                if !seen_body && !seen_while {
+                    seen_body = true;
+                    body_kind = kind;
+                    body_str = err;
+                } else if seen_while {
+                    cond_parts.push(Cow::Owned(err));
+                }
             },
             _ => println!("You shouldn't be here (cpp do_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }
-    return result;
+
+    let cond_str = utils::join_expr_parts(&cond_parts);
+    let semi_str = if has_semi { ";" } else { "" };
+    let is_empty_semi = body_kind == ";" || (body_kind == "expression_statement" && body_str.trim() == ";");
+    let needs_braces = body_kind != "compound_statement"
+        && !is_empty_semi
+        && !body_kind.is_empty()
+        && (!pre_body_comments.is_empty()
+            || !post_body_comments.is_empty()
+            || body_str.contains('\n')
+            || cond_str.contains('\n')
+            || 3 + body_str.len() + 7 + cond_str.len() + semi_str.len() > 88
+            || matches!(
+                body_kind,
+                "if_statement"
+                    | "for_statement"
+                    | "for_range_loop"
+                    | "while_statement"
+                    | "do_statement"
+                    | "switch_statement"
+                    | "try_statement"
+            ));
+
+    if needs_braces {
+        let mut braced = format_control_flow_body("do", &pre_body_comments, "for_statement", &body_str, false, src);
+        if !post_body_comments.is_empty() {
+            if let Some(stripped) = braced.strip_suffix("\n}") {
+                let mut inner = stripped.to_string();
+                for (comment, _start_b, _end_b) in &post_body_comments {
+                    inner.push('\n');
+                    inner.push_str(&utils::add_all_leading_tabs(comment));
+                }
+                inner.push_str("\n}");
+                braced = inner;
+            }
+        }
+        return format!("{} while {}{}", braced, cond_str, semi_str);
+    }
+
+    let mut do_body = if !pre_body_comments.is_empty() && body_kind == "compound_statement" && body_str.starts_with("{\n") {
+        let mut head = "do {".to_string();
+        for (comment, start_b, _end_b) in &pre_body_comments {
+            if !head.contains('\n') {
+                if let Some(gap) = utils::trailing_comment_gap(*start_b, src) {
+                    let clean = comment
+                        .trim_start_matches(utils::COMMENT_OFFSET_SENTINEL)
+                        .trim_start_matches(utils::COMMENT_COL0_SENTINEL);
+                    head.push_str(gap);
+                    head.push_str(clean);
+                    continue;
+                }
+            }
+            head.push('\n');
+            head.push_str(&utils::add_all_leading_tabs(comment));
+        }
+        format!("{}\n{}", head, &body_str[2..])
+    } else {
+        format!("do {}", body_str)
+    };
+
+    if post_body_comments.is_empty() {
+        return format!("{} while {}{}", do_body, cond_str, semi_str);
+    }
+
+    let mut all = Vec::<Cow<'_, str>>::with_capacity(2 + post_body_comments.len());
+    all.push(Cow::Owned(std::mem::take(&mut do_body)));
+    let mut force_newline_next = false;
+    for (comment, start_b, end_b) in post_body_comments {
+        utils::push_tail_comment(&mut all, &mut force_newline_next, &comment, start_b, end_b, src);
+    }
+    utils::push_tail_clause(&mut all, &mut force_newline_next, format!("while {}{}", cond_str, semi_str));
+    utils::join_expr_parts(&all)
 }
 
 pub fn handle_inner_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {

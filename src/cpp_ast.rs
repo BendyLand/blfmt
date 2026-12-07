@@ -619,8 +619,10 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
             ";" => (), // handled in functions above
             "{" => (), // handled in functions above
             "}" => {
-                result += "}\n\n";
-                last_group_kind = "}";
+                if !child.is_missing() {
+                    result += "}\n\n";
+                    last_group_kind = "}";
+                }
             },
             _ => println!("Unknown cpp grammar name 1: {}\n", &child.grammar_name()),
         }
@@ -837,7 +839,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
     }
     if vec.len() >= 2 {
         let mut last_body_kind = "";
-        let mut mid_comments = Vec::<(String, usize)>::new();
+        let mut mid_comments = Vec::<(String, usize, usize)>::new();
         let mut after_paren = false;
         for node in root.children(&mut root.walk()) {
             if node.grammar_name() == ")" {
@@ -849,7 +851,7 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             }
             if node.grammar_name() == "comment" {
                 if last_body_kind.is_empty() {
-                    mid_comments.push((ast::handle_comment(&CTX, node, src), node.start_byte()));
+                    mid_comments.push((ast::handle_comment(&CTX, node, src), node.start_byte(), node.end_byte()));
                 }
             } else {
                 last_body_kind = node.grammar_name();
