@@ -1,8 +1,5 @@
-use crate::{group, options, utils, utils::StringUtils, c_format, cpp_format, txt_format, c_ast, cpp_ast};
-use regex::Regex;
-use std::fs::{self, File};
-use std::io::Write;
-use std::process::Command;
+use crate::{group, options, utils, c_format, cpp_format, txt_format, c_ast, cpp_ast};
+use std::fs;
 
 pub fn format_c_file(path: &str, style: utils::Style, write_arg: bool, text: String) {
     let contents = if !text.is_empty() {
@@ -34,25 +31,6 @@ pub fn format_cpp_file(path: &str, style: utils::Style, write_arg: bool, text: S
     let result = cpp_ast::traverse_cpp_ast(&ast, &contents, style);
     if write_arg { utils::write_results(path, &result); }
     else { utils::print_results(&result); }
-}
-
-pub fn format_py_file(path: &str) {
-    let command = utils::sanitize(&format!("black {}", path));
-    let res = Command::new("sh").arg("-c").arg(command).output().unwrap();
-    let res = String::from_utf8(res.stderr).unwrap_or_default();
-    println!("{}", res);
-}
-
-pub fn format_go_file(path: &str) {
-    let command = utils::sanitize(&format!("gofmt -w {}", path));
-    let res = Command::new("sh").arg("-c").arg(command).output().unwrap();
-    let err = String::from_utf8(res.stderr).unwrap_or_default();
-    if err.as_str() != "" {
-        eprintln!("Error running gofmt:\n{}", err);
-    }
-    else {
-        println!("Go file formatted successfully!");
-    }
 }
 
 pub fn format_txt_file(path: &str, opts: options::TxtOpts, opt_titles: &[String], write_arg: bool, text: String) {

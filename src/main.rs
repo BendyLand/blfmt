@@ -36,26 +36,16 @@ fn main() {
     } else {
         String::new()
     };
-    let file_type: &str = if cli.is_stdin {
-        utils::infer_file_type(&cli.filepath)
-    } else {
-        utils::infer_file_type(&cli.filepath)
-    };
+    let file_type: &str = utils::infer_file_type(&cli.filepath);
     match file_type {
         ".txt" => {
             format::format_txt_file(&cli.filepath, cli.txt_opts, &cli.titles, cli.write, stdin_text);
-        },
-        ".go" => {
-            format::format_go_file(&cli.filepath);
         },
         ".cpp" | ".cc" | ".C" | ".h" | ".hpp" | ".hh" | ".H" => {
             format::format_cpp_file(&cli.filepath, cli.style, cli.write, stdin_text);
         },
         ".c" => {
             format::format_c_file(&cli.filepath, cli.style, cli.write, stdin_text);
-        },
-        ".py" => {
-            format::format_py_file(&cli.filepath);
         },
         _ => {
             println!("Unsupported file type.");

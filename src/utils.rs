@@ -5844,13 +5844,6 @@ pub fn count_leading_chars(src: &str, target: char) -> usize {
     src.chars().take_while(|&c| c == target).count()
 }
 
-pub fn sanitize(input: &str) -> String {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let allowed_chars = RE.get_or_init(|| Regex::new(r"[a-zA-Z0-9.\-_\+\=/\s]+").unwrap());
-    let captures = allowed_chars.captures(input).unwrap();
-    captures.get(0).unwrap().as_str().to_string()
-}
-
 fn line_has_no_alphanumeric(line: &str) -> bool {
     !line.chars().any(|c| c.is_alphanumeric())
 }
@@ -5925,7 +5918,7 @@ pub fn check_for_even_line_length(lines: &Vec<&str>) -> bool {
 }
 
 pub const FILE_EXTENSIONS: &[&str] = &[
-    ".cpp", ".cc", ".C", ".c", ".hpp", ".hh", ".H", ".h", ".go", ".py", ".txt",
+    ".cpp", ".cc", ".C", ".c", ".hpp", ".hh", ".H", ".h", ".txt",
 ];
 
 pub fn ends_with_brace(line: &str) -> bool {
@@ -5973,12 +5966,11 @@ USAGE:\nblfmt [flags + opts] <file-path>
 FLAGS:
     -h or --help
     -w or --write
-(Code only):
-    -  or --stdin <file-ext>
+    -  or --stdin <file-ext> (or --stdin=<file-ext>)
 (C/C++ only):
-    -s or --style allman|knr|stroustrup(default)
+    -s or --style allman|knr|stroustrup(default) (or -s=..., --style=...)
 (Txt only):
-    -o, --opts, or --options <columns> <spacing> (numbers)
+    -o, --opts, or --options <columns> <spacing> (or --opts=<columns>,<spacing>)
     -t or --titles \"Places\" \"where\" \"you\" \"want\" \"paragraphs\" ...
     (Flags and options may be placed in any order)
 "
