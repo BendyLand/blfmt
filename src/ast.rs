@@ -4932,6 +4932,7 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
         }
     }
     let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
+    let mut has_newline = false;
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -4953,9 +4954,13 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                has_newline = result.contains('\n');
             },
             "initializer_list" => {
                 let initializer_list = handle_initializer_list(ctx, node, src);
+                if initializer_list.contains('\n') {
+                    has_newline = true;
+                }
                 result += &initializer_list;
             },
             "string_literal" => {
@@ -5018,7 +5023,7 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "compound_literal_expression" => {
                 let compound_literal_expression = handle_compound_literal_expression(ctx, node, src);
-                if L::IS_CPP && result.rsplit('\n').next().unwrap_or("").trim_start().starts_with('#') {
+                if L::IS_CPP && has_newline && result.rsplit('\n').next().unwrap_or("").trim_start().starts_with('#') {
                     if let Some((head, tail)) = compound_literal_expression.split_once("){") {
                         result += head;
                         result += ")\n\t{";
@@ -5027,15 +5032,24 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                         result += &compound_literal_expression;
                     }
                 } else {
+                    if compound_literal_expression.contains('\n') {
+                        has_newline = true;
+                    }
                     result += &compound_literal_expression;
                 }
             },
             "concatenated_string" => {
                 let concatenated_string = handle_concatenated_string(ctx, node, src);
+                if concatenated_string.contains('\n') {
+                    has_newline = true;
+                }
                 result += &concatenated_string;
             },
             "raw_string_literal" => {
                 let raw_string_literal = handle_raw_string_literal(node, src);
+                if raw_string_literal.contains('\n') {
+                    has_newline = true;
+                }
                 result += &raw_string_literal;
             },
             "template_function" => {
@@ -5044,6 +5058,9 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "lambda_expression" => {
                 let lambda_expression = utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                if lambda_expression.contains('\n') {
+                    has_newline = true;
+                }
                 result += lambda_expression.trim_start();
             },
             "new_expression" => {
@@ -5068,9 +5085,14 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                     if !trimmed.ends_with('(') {
                         result.push_str("\n\t");
                     }
-                } else if trimmed == ")" && result.rsplit('\n').next().unwrap_or("").trim_start().starts_with('#') {
+                    has_newline = true;
+                } else if trimmed == ")" && has_newline && result.rsplit('\n').next().unwrap_or("").trim_start().starts_with('#') {
                     result.push_str(")\n\t");
+                    has_newline = true;
                 } else {
+                    if error.contains('\n') {
+                        has_newline = true;
+                    }
                     result += &error;
                 }
             },
@@ -5080,7 +5102,7 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "this" => result += "this",
             "{" => result += "{",
             "}" => {
-                if result.contains('\n') {
+                if has_newline {
                     while result.ends_with(' ') || result.ends_with('\t') {
                         result.pop();
                     }
@@ -8042,7 +8064,7 @@ pub fn handle_parameter_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
 }
 
 pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "field_designator" => result += handle_field_designator(ctx, node, src).as_str(),
@@ -8088,7 +8110,7 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
 }
 
 pub fn handle_field_designator<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 2);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "." => result += ".",
@@ -8100,7 +8122,7 @@ pub fn handle_field_designator<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
 }
 
 pub fn handle_subscript_designator<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 2);
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "[" => result += "[",

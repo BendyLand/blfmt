@@ -865,6 +865,9 @@ pub fn append_param_comment(
 }
 
 pub fn strip_trailing_comment(line: &str) -> &str {
+    if !line.contains("//") && !line.contains("/*") {
+        return line;
+    }
     let bytes = line.as_bytes();
     let mut in_string = false;
     let mut in_char = false;
@@ -940,6 +943,9 @@ pub fn strip_trailing_comment(line: &str) -> &str {
 }
 
 fn has_unclosed_block_comment(line: &str) -> bool {
+    if !line.contains("/*") {
+        return false;
+    }
     let bytes = line.as_bytes();
     let mut in_string = false;
     let mut in_char = false;
@@ -1009,6 +1015,9 @@ pub fn format_else_lines(file: &mut String, style: &Style) {
 }
 
 fn format_to_knr(file: &mut String) {
+    if !file.contains("; else") {
+        return;
+    }
     let mut result_lines = Vec::<String>::new();
     let mut in_macro_cont = false;
     let mut raw_end: Option<String> = None;
@@ -1051,17 +1060,21 @@ fn format_to_knr(file: &mut String) {
     *file = result_lines.join("\n");
 }
 
-fn split_keyword_to_newlines(line: &str, keyword: &str) -> String {
+fn split_keyword_to_newlines<'a>(line: &'a str, keyword: &str) -> Cow<'a, str> {
+    if !line.contains(keyword) {
+        return Cow::Borrowed(line);
+    }
     let trimmed = line_trimmed_for_comment_check(line);
     if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#') {
-        return line.to_string();
+        return Cow::Borrowed(line);
     }
-    let indents = line.chars().take_while(|&c| c == '\t').count();
+    let indents = line.bytes().take_while(|&b| b == b'\t').count();
     let indent_str: String = "\t".repeat(indents);
     let chars: Vec<char> = line.chars().collect();
     let kw_chars: Vec<char> = keyword.chars().collect();
     let kw_len = kw_chars.len();
-    let mut out = String::new();
+    let mut out = String::with_capacity(line.len() + indent_str.len() + 2);
+    let mut any_split = false;
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
@@ -1128,6 +1141,7 @@ fn split_keyword_to_newlines(line: &str, keyword: &str) -> String {
                 out.push('\n');
                 out.push_str(&indent_str);
                 out.push_str(keyword);
+                any_split = true;
                 i += kw_len;
                 continue;
             }
@@ -1135,10 +1149,17 @@ fn split_keyword_to_newlines(line: &str, keyword: &str) -> String {
         out.push(c);
         i += 1;
     }
-    return out;
+    if any_split {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(line)
+    }
 }
 
 fn find_allman_open_brace(line: &str) -> Option<usize> {
+    if !line.contains('{') {
+        return None;
+    }
     let bytes = line.as_bytes();
     let n = bytes.len();
     let mut in_string = false;
@@ -1201,155 +1222,205 @@ fn find_allman_open_brace(line: &str) -> Option<usize> {
 }
 
 fn format_to_allman(file: &mut String) {
-    let mut split_lines = Vec::<String>::new();
-    let mut in_macro_cont = false;
-    let mut in_block_comment = false;
-    let mut raw_end: Option<String> = None;
-    for line in file.lines() {
-        if let Some(ref end_pat) = raw_end {
-            split_lines.push(line.to_string());
-            if line.contains(end_pat) {
-                raw_end = None;
+    let updated = {
+        let mut any_changed = file.ends_with('\n') || file.contains('\r');
+        let mut split_lines: Vec<Cow<'_, str>> = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
+        let mut in_macro_cont = false;
+        let mut in_block_comment = false;
+        let mut raw_end: Option<String> = None;
+        for line in file.lines() {
+            if let Some(ref end_pat) = raw_end {
+                split_lines.push(Cow::Borrowed(line));
+                if line.contains(end_pat) {
+                    raw_end = None;
+                }
+                continue;
             }
-            continue;
-        }
-        if in_block_comment {
-            split_lines.push(line.to_string());
-            if line.contains("*/") {
-                in_block_comment = false;
+            if in_block_comment {
+                split_lines.push(Cow::Borrowed(line));
+                if line.contains("*/") {
+                    in_block_comment = false;
+                }
+                continue;
             }
-            continue;
-        }
-        let trimmed = line_trimmed_for_comment_check(line);
-        if in_macro_cont {
-            split_lines.push(line.to_string());
-            in_macro_cont = line.trim_end().ends_with('\\');
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            split_lines.push(line.to_string());
-            in_macro_cont = line.trim_end().ends_with('\\');
-            continue;
-        }
-        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-            split_lines.push(line.to_string());
+            let trimmed = line_trimmed_for_comment_check(line);
+            if in_macro_cont {
+                split_lines.push(Cow::Borrowed(line));
+                in_macro_cont = line.trim_end().ends_with('\\');
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                split_lines.push(Cow::Borrowed(line));
+                in_macro_cont = line.trim_end().ends_with('\\');
+                continue;
+            }
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                split_lines.push(Cow::Borrowed(line));
+                if has_unclosed_block_comment(line) {
+                    in_block_comment = true;
+                }
+                continue;
+            }
+            if let Some(end_pat) = find_raw_string_end_delim(line) {
+                split_lines.push(Cow::Borrowed(line));
+                raw_end = Some(end_pat);
+                continue;
+            }
+            let s1 = split_keyword_to_newlines(line, "else");
+            match s1 {
+                Cow::Borrowed(b1) => match split_keyword_to_newlines(b1, "catch") {
+                    Cow::Borrowed(b2) => split_lines.push(Cow::Borrowed(b2)),
+                    Cow::Owned(o2) => {
+                        any_changed = true;
+                        for sub2 in o2.split('\n') {
+                            split_lines.push(Cow::Owned(sub2.to_string()));
+                        }
+                    }
+                },
+                Cow::Owned(o1) => {
+                    any_changed = true;
+                    for sub in o1.split('\n') {
+                        let s2 = split_keyword_to_newlines(sub, "catch");
+                        for sub2 in s2.split('\n') {
+                            split_lines.push(Cow::Owned(sub2.to_string()));
+                        }
+                    }
+                }
+            }
             if has_unclosed_block_comment(line) {
                 in_block_comment = true;
             }
-            continue;
         }
-        if let Some(end_pat) = find_raw_string_end_delim(line) {
-            split_lines.push(line.to_string());
-            raw_end = Some(end_pat);
-            continue;
-        }
-        let s1 = split_keyword_to_newlines(line, "else");
-        for sub in s1.split('\n') {
-            let s2 = split_keyword_to_newlines(sub, "catch");
-            for sub2 in s2.split('\n') {
-                split_lines.push(sub2.to_string());
-            }
-        }
-        if has_unclosed_block_comment(line) {
-            in_block_comment = true;
-        }
-    }
 
-    let mut out_lines = Vec::<String>::with_capacity(split_lines.len() + 128);
-    in_macro_cont = false;
-    in_block_comment = false;
-    raw_end = None;
-    for cur in split_lines {
-        if let Some(ref end_pat) = raw_end {
-            if cur.contains(end_pat) {
-                raw_end = None;
+        let mut out_lines: Vec<Cow<'_, str>> = Vec::with_capacity(split_lines.len() + 128);
+        in_macro_cont = false;
+        in_block_comment = false;
+        raw_end = None;
+        for cur in split_lines {
+            if let Some(ref end_pat) = raw_end {
+                if cur.contains(end_pat.as_str()) {
+                    raw_end = None;
+                }
+                out_lines.push(cur);
+                continue;
             }
-            out_lines.push(cur);
-            continue;
-        }
-        if in_block_comment {
-            if cur.contains("*/") {
-                in_block_comment = false;
+            if in_block_comment {
+                if cur.contains("*/") {
+                    in_block_comment = false;
+                }
+                out_lines.push(cur);
+                continue;
             }
-            out_lines.push(cur);
-            continue;
-        }
-        let trimmed = line_trimmed_for_comment_check(&cur);
-        if in_macro_cont {
-            in_macro_cont = cur.trim_end().ends_with('\\');
-            out_lines.push(cur);
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            in_macro_cont = cur.trim_end().ends_with('\\');
-            out_lines.push(cur);
-            continue;
-        }
-        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+            let trimmed = line_trimmed_for_comment_check(&cur);
+            if in_macro_cont {
+                in_macro_cont = cur.trim_end().ends_with('\\');
+                out_lines.push(cur);
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                in_macro_cont = cur.trim_end().ends_with('\\');
+                out_lines.push(cur);
+                continue;
+            }
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                if has_unclosed_block_comment(&cur) {
+                    in_block_comment = true;
+                }
+                out_lines.push(cur);
+                continue;
+            }
+            if let Some(end_pat) = find_raw_string_end_delim(&cur) {
+                raw_end = Some(end_pat);
+                out_lines.push(cur);
+                continue;
+            }
             if has_unclosed_block_comment(&cur) {
                 in_block_comment = true;
             }
-            out_lines.push(cur);
-            continue;
+            if let Some(pos) = find_allman_open_brace(&cur) {
+                any_changed = true;
+                let indent_len = cur.bytes().take_while(|&b| b == b'\t').count();
+                let indent = &cur[..indent_len];
+                let before = cur[..pos].trim_end().to_string();
+                let after = &cur[pos + 1..];
+                let second = format!("{}{{{}", indent, after);
+                out_lines.push(Cow::Owned(before));
+                out_lines.push(Cow::Owned(second));
+            } else {
+                out_lines.push(cur);
+            }
         }
-        if let Some(end_pat) = find_raw_string_end_delim(&cur) {
-            raw_end = Some(end_pat);
-            out_lines.push(cur);
-            continue;
-        }
-        if has_unclosed_block_comment(&cur) {
-            in_block_comment = true;
-        }
-        if let Some(pos) = find_allman_open_brace(&cur) {
-            let indent: String = cur.chars().take_while(|&c| c == '\t').collect();
-            let before = cur[..pos].trim_end().to_string();
-            let after = &cur[pos + 1..];
-            out_lines.push(before);
-            out_lines.push(format!("{}{{{}", indent, after));
+        if any_changed {
+            Some(out_lines.join("\n"))
         } else {
-            out_lines.push(cur);
+            None
         }
+    };
+    if let Some(s) = updated {
+        *file = s;
     }
-    *file = out_lines.join("\n");
 }
 
 fn format_to_stroustrup(file: &mut String) {
-    let mut result_lines = Vec::<String>::new();
-    let mut in_macro_cont = false;
-    let mut raw_end: Option<String> = None;
-    for line in file.lines() {
-        if let Some(ref end_pat) = raw_end {
-            result_lines.push(line.to_string());
-            if line.contains(end_pat) {
-                raw_end = None;
+    let updated = {
+        let mut any_changed = file.ends_with('\n') || file.contains('\r');
+        let mut result_lines: Vec<Cow<'_, str>> = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
+        let mut in_macro_cont = false;
+        let mut raw_end: Option<String> = None;
+        for line in file.lines() {
+            if let Some(ref end_pat) = raw_end {
+                result_lines.push(Cow::Borrowed(line));
+                if line.contains(end_pat) {
+                    raw_end = None;
+                }
+                continue;
             }
-            continue;
-        }
-        let trimmed = line.trim_start();
-        if in_macro_cont {
-            result_lines.push(line.to_string());
-            in_macro_cont = line.trim_end().ends_with('\\');
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            result_lines.push(line.to_string());
-            in_macro_cont = line.trim_end().ends_with('\\');
-            continue;
-        }
-        if let Some(end_pat) = find_raw_string_end_delim(line) {
-            result_lines.push(line.to_string());
-            raw_end = Some(end_pat);
-            continue;
-        }
-        let s1 = split_keyword_to_newlines(line, "else");
-        for sub in s1.split('\n') {
-            let s2 = split_keyword_to_newlines(sub, "catch");
-            for sub2 in s2.split('\n') {
-                result_lines.push(sub2.to_string());
+            let trimmed = line.trim_start();
+            if in_macro_cont {
+                result_lines.push(Cow::Borrowed(line));
+                in_macro_cont = line.trim_end().ends_with('\\');
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                result_lines.push(Cow::Borrowed(line));
+                in_macro_cont = line.trim_end().ends_with('\\');
+                continue;
+            }
+            if let Some(end_pat) = find_raw_string_end_delim(line) {
+                result_lines.push(Cow::Borrowed(line));
+                raw_end = Some(end_pat);
+                continue;
+            }
+            match split_keyword_to_newlines(line, "else") {
+                Cow::Borrowed(b1) => match split_keyword_to_newlines(b1, "catch") {
+                    Cow::Borrowed(b2) => result_lines.push(Cow::Borrowed(b2)),
+                    Cow::Owned(o2) => {
+                        any_changed = true;
+                        for sub2 in o2.split('\n') {
+                            result_lines.push(Cow::Owned(sub2.to_string()));
+                        }
+                    }
+                },
+                Cow::Owned(o1) => {
+                    any_changed = true;
+                    for sub in o1.split('\n') {
+                        let s2 = split_keyword_to_newlines(sub, "catch");
+                        for sub2 in s2.split('\n') {
+                            result_lines.push(Cow::Owned(sub2.to_string()));
+                        }
+                    }
+                }
             }
         }
+        if any_changed {
+            Some(result_lines.join("\n"))
+        } else {
+            None
+        }
+    };
+    if let Some(s) = updated {
+        *file = s;
     }
-    *file = result_lines.join("\n");
 }
 
 pub fn tidy_up_loose_ends(file: &mut String, style: Style) {
@@ -1649,21 +1720,21 @@ fn is_function_signature_header(line: &str) -> bool {
     has_function_paren_outside_angles(rest) && rest.contains(')')
 }
 
-fn is_empty_function_body_header(lines: &[String], idx: usize) -> bool {
-    if is_function_signature_header(&lines[idx]) {
+fn is_empty_function_body_header(lines: &[&str], idx: usize) -> bool {
+    if is_function_signature_header(lines[idx]) {
         return true;
     }
-    let trimmed = line_trimmed_for_comment_check(&lines[idx]);
+    let trimmed = line_trimmed_for_comment_check(lines[idx]);
     if trimmed.starts_with("//")
         || trimmed.starts_with("/*")
         || trimmed.starts_with('*')
         || trimmed.starts_with('#')
-        || has_unclosed_block_comment(&lines[idx])
+        || has_unclosed_block_comment(lines[idx])
     {
         return false;
     }
-    let code = strip_trailing_comment(&lines[idx]).trim();
-    if code.starts_with(": ") && idx > 0 && is_function_signature_header(&lines[idx - 1]) {
+    let code = strip_trailing_comment(lines[idx]).trim();
+    if code.starts_with(": ") && idx > 0 && is_function_signature_header(lines[idx - 1]) {
         return true;
     }
     false
@@ -1712,44 +1783,51 @@ fn is_single_line_self_contained_block(code: &str) -> bool {
 }
 
 fn count_braces_outside_literals(code: &str) -> (usize, usize) {
-    let chars: Vec<char> = code.chars().collect();
+    if !code.contains('{') && !code.contains('}') {
+        return (0, 0);
+    }
+    let bytes = code.as_bytes();
     let mut opens = 0usize;
     let mut closes = 0usize;
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
     let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
+    while i < bytes.len() {
+        let b = bytes[i];
         if escaped {
             escaped = false;
-            i += 1;
+            i += if b.is_ascii() {
+                1
+            } else {
+                code[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+            };
             continue;
         }
-        if c == '\\' && (in_string || in_char) {
+        if b == b'\\' && (in_string || in_char) {
             escaped = true;
             i += 1;
             continue;
         }
-        if c == '"' && !in_char {
+        if b == b'"' && !in_char {
             in_string = !in_string;
             i += 1;
             continue;
         }
-        if c == '\'' && !in_string {
+        if b == b'\'' && !in_string {
             in_char = !in_char;
             i += 1;
             continue;
         }
         if !in_string && !in_char {
-            if i + 1 < chars.len() && c == '/' {
-                if chars[i + 1] == '/' {
+            if i + 1 < bytes.len() && b == b'/' {
+                if bytes[i + 1] == b'/' {
                     break;
                 }
-                if chars[i + 1] == '*' {
+                if bytes[i + 1] == b'*' {
                     i += 2;
-                    while i + 1 < chars.len() {
-                        if chars[i] == '*' && chars[i + 1] == '/' {
+                    while i + 1 < bytes.len() {
+                        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                             i += 2;
                             break;
                         }
@@ -1758,9 +1836,9 @@ fn count_braces_outside_literals(code: &str) -> (usize, usize) {
                     continue;
                 }
             }
-            if c == '{' {
+            if b == b'{' {
                 opens += 1;
-            } else if c == '}' {
+            } else if b == b'}' {
                 closes += 1;
             }
         }
@@ -1770,6 +1848,9 @@ fn count_braces_outside_literals(code: &str) -> (usize, usize) {
 }
 
 fn find_raw_string_end_delim(line: &str) -> Option<String> {
+    if !line.contains("R\"") {
+        return None;
+    }
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i + 2 < bytes.len() {
@@ -1794,7 +1875,7 @@ fn find_raw_string_end_delim(line: &str) -> Option<String> {
 }
 
 fn mark_blank_before_block_header(
-    lines: &[String],
+    lines: &[&str],
     in_macro: &[bool],
     in_comment: &[bool],
     in_raw_str: &[bool],
@@ -1802,7 +1883,7 @@ fn mark_blank_before_block_header(
     brace_is_standalone: bool,
     insert_before: &mut [bool],
 ) -> String {
-    let brace_tabs = lines[brace_line_idx].chars().take_while(|&c| c == '\t').count();
+    let brace_tabs = lines[brace_line_idx].bytes().take_while(|&b| b == b'\t').count();
     let mut hdr_end = brace_line_idx;
     let mut h = brace_line_idx;
 
@@ -1810,7 +1891,7 @@ fn mark_blank_before_block_header(
         h -= 1;
         hdr_end = h + 1;
         while h > 0 && !in_macro[h - 1] && !in_raw_str[h - 1] {
-            let ht = lines[h].chars().take_while(|&c| c == '\t').count();
+            let ht = lines[h].bytes().take_while(|&b| b == b'\t').count();
             let hs = lines[h].trim_start();
             if ht > brace_tabs || hs.starts_with(':') || hs.starts_with(')') {
                 h -= 1;
@@ -1847,7 +1928,7 @@ fn mark_blank_before_block_header(
             .collect::<Vec<_>>()
             .join(" ")
     } else {
-        let code = strip_trailing_comment(&lines[brace_line_idx]).trim();
+        let code = strip_trailing_comment(lines[brace_line_idx]).trim();
         code.strip_suffix('{').unwrap_or(code).trim().to_string()
     };
 
@@ -1867,7 +1948,7 @@ fn mark_blank_before_block_header(
     }
 
     if top > 0 {
-        let above = &lines[top - 1];
+        let above = lines[top - 1];
         let above_trim = above.trim();
         let above_code = strip_trailing_comment(above).trim();
         let is_container_or_section_open = above_trim.is_empty()
@@ -1890,13 +1971,13 @@ fn mark_blank_before_block_header(
     hdr_text
 }
 
-fn mark_blank_after_block_close(lines: &[String], close_line_idx: usize, insert_before: &mut [bool]) {
+fn mark_blank_after_block_close(lines: &[&str], close_line_idx: usize, insert_before: &mut [bool]) {
     let n = lines.len();
     if close_line_idx + 1 >= n {
         return;
     }
     let nxt_trim = lines[close_line_idx + 1].trim();
-    let nxt_code = strip_trailing_comment(&lines[close_line_idx + 1]).trim();
+    let nxt_code = strip_trailing_comment(lines[close_line_idx + 1]).trim();
     if !nxt_trim.is_empty()
         && !nxt_code.starts_with('}')
         && !nxt_trim.starts_with("#endif")
@@ -1908,273 +1989,290 @@ fn mark_blank_after_block_close(lines: &[String], close_line_idx: usize, insert_
 }
 
 fn ensure_blank_line_between_self_contained_blocks(file: &mut String) {
-    let lines: Vec<String> = file.lines().map(|x| x.to_string()).collect();
-    if lines.is_empty() {
-        return;
-    }
-
-    let n = lines.len();
-    let mut in_macro = vec![false; n];
-    let mut in_comment = vec![false; n];
-    let mut in_raw_str = vec![false; n];
-
-    let mut macro_cont = false;
-    let mut block_comment = false;
-    let mut raw_end: Option<String> = None;
-
-    for i in 0..n {
-        let l = &lines[i];
-        let t = l.trim();
-
-        if let Some(ref end_pat) = raw_end {
-            in_raw_str[i] = true;
-            if l.contains(end_pat.as_str()) {
-                raw_end = None;
-            }
-            continue;
+    let updated = {
+        let lines: Vec<&str> = file.lines().collect();
+        if lines.is_empty() {
+            return;
         }
 
-        if block_comment {
-            in_comment[i] = true;
-            if t.contains("*/") {
-                block_comment = false;
-            }
-            continue;
-        }
+        let n = lines.len();
+        let mut in_macro = vec![false; n];
+        let mut in_comment = vec![false; n];
+        let mut in_raw_str = vec![false; n];
 
-        if macro_cont {
-            in_macro[i] = true;
-            macro_cont = l.trim_end().ends_with('\\');
-            continue;
-        }
+        let mut macro_cont = false;
+        let mut block_comment = false;
+        let mut raw_end: Option<String> = None;
 
-        if t.starts_with('#') && l.trim_end().ends_with('\\') {
-            in_macro[i] = true;
-            macro_cont = true;
-            continue;
-        }
+        for i in 0..n {
+            let l = lines[i];
+            let t = l.trim();
 
-        if t.starts_with("/*") {
-            in_comment[i] = true;
-            if !t.contains("*/") {
-                block_comment = true;
-            }
-            continue;
-        }
-
-        if has_unclosed_block_comment(l) {
-            block_comment = true;
-        }
-
-        if let Some(end_pat) = find_raw_string_end_delim(l) {
-            raw_end = Some(end_pat);
-        }
-    }
-
-    let mut insert_before = vec![false; n];
-
-    // Separate #include groups from #define groups, and ensure blank lines around multiline #define blocks.
-    for i in 0..n {
-        if !in_comment[i] && !in_raw_str[i] {
-            let t = lines[i].trim_start();
-            if t.starts_with("#define") && i > 0 && lines[i - 1].trim_start().starts_with("#include") {
-                insert_before[i] = true;
-            } else if t.starts_with("#include")
-                && i > 0
-                && (lines[i - 1].trim_start().starts_with("#define") || in_macro[i - 1])
-            {
-                insert_before[i] = true;
-            }
-        }
-    }
-
-    let mut m_idx = 0usize;
-    while m_idx < n {
-        let t = lines[m_idx].trim_start();
-        if t.starts_with("#define") && lines[m_idx].trim_end().ends_with('\\') {
-            let start_m = m_idx;
-            let mut end_m = m_idx;
-            let mut in_mc_comment = has_unclosed_block_comment(&lines[m_idx]);
-            while end_m + 1 < n && (lines[end_m].trim_end().ends_with('\\') || in_mc_comment) {
-                end_m += 1;
-                if in_mc_comment {
-                    if lines[end_m].contains("*/") {
-                        in_mc_comment = false;
-                    }
-                } else if has_unclosed_block_comment(&lines[end_m]) {
-                    in_mc_comment = true;
+            if let Some(ref end_pat) = raw_end {
+                in_raw_str[i] = true;
+                if l.contains(end_pat.as_str()) {
+                    raw_end = None;
                 }
-            }
-            if end_m > start_m {
-                let mut top = start_m;
-                while top > 0 {
-                    let pt = lines[top - 1].trim();
-                    if pt.starts_with("//") || pt.starts_with("/*") || pt.starts_with('*') || pt.ends_with("*/") {
-                        top -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                if top > 0 {
-                    let prev = lines[top - 1].trim();
-                    if !prev.is_empty()
-                        && prev != "{"
-                        && !prev.starts_with("#ifdef")
-                        && !prev.starts_with("#ifndef")
-                        && !prev.starts_with("#if ")
-                        && !prev.starts_with("#if(")
-                    {
-                        insert_before[top] = true;
-                    }
-                }
-                if end_m + 1 < n {
-                    let next = lines[end_m + 1].trim();
-                    if !next.is_empty()
-                        && next != "}"
-                        && next != "};"
-                        && !next.starts_with("#endif")
-                        && !next.starts_with("#else")
-                        && !next.starts_with("#elif")
-                    {
-                        insert_before[end_m + 1] = true;
-                    }
-                }
-            }
-            m_idx = end_m + 1;
-        } else {
-            m_idx += 1;
-        }
-    }
-
-    // Stack of (ScopeKind, is_self_contained_block). Index 0 is the root file scope.
-    let mut stack: Vec<(ScopeKind, bool)> = vec![(ScopeKind::StorageContainer, false)];
-    let mut preproc_saved_stacks: Vec<Vec<(ScopeKind, bool)>> = Vec::new();
-
-    for i in 0..n {
-        if in_macro[i] || in_comment[i] || in_raw_str[i] {
-            continue;
-        }
-        let l = &lines[i];
-        let trimmed = line_trimmed_for_comment_check(l);
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-            continue;
-        }
-
-        if trimmed.starts_with('#') {
-            if trimmed.starts_with("#ifdef")
-                || trimmed.starts_with("#ifndef")
-                || trimmed.starts_with("#if ")
-                || trimmed.starts_with("#if(")
-            {
-                preproc_saved_stacks.push(stack.clone());
-            } else if trimmed.starts_with("#elif") || trimmed.starts_with("#else") {
-                if let Some(saved) = preproc_saved_stacks.last() {
-                    stack = saved.clone();
-                }
-            } else if trimmed.starts_with("#endif") {
-                preproc_saved_stacks.pop();
-            }
-            continue;
-        }
-
-        let code = strip_trailing_comment(l).trim();
-        if code.is_empty() {
-            continue;
-        }
-
-        let (opens, closes) = count_braces_outside_literals(code);
-        if opens == 0 && closes == 0 {
-            continue;
-        }
-
-        let in_storage = stack.last().map(|(k, _)| *k == ScopeKind::StorageContainer).unwrap_or(true);
-
-        // Single-line balanced braces on the same line (e.g. `enum Foo { A, B };`, `Payload p{};`, `if (x) { return; }`)
-        if opens == closes {
-            // Handle `} else {` / `} catch (...) {` where closes == 1 and opens == 1, starting with `}`
-            if code.starts_with('}') && code.ends_with('{') {
-                if stack.len() > 1 {
-                    stack.pop();
-                }
-                stack.push((ScopeKind::ExecutionOrValue, false));
                 continue;
             }
-            if in_storage && is_single_line_self_contained_block(code) {
-                let _ = mark_blank_before_block_header(
-                    &lines,
-                    &in_macro,
-                    &in_comment,
-                    &in_raw_str,
-                    i,
-                    false,
-                    &mut insert_before,
-                );
-                mark_blank_after_block_close(&lines, i, &mut insert_before);
+
+            if block_comment {
+                in_comment[i] = true;
+                if t.contains("*/") {
+                    block_comment = false;
+                }
+                continue;
             }
-            continue;
+
+            if macro_cont {
+                in_macro[i] = true;
+                macro_cont = l.trim_end().ends_with('\\');
+                continue;
+            }
+
+            if t.starts_with('#') && l.trim_end().ends_with('\\') {
+                in_macro[i] = true;
+                macro_cont = true;
+                continue;
+            }
+
+            if t.starts_with("/*") {
+                in_comment[i] = true;
+                if !t.contains("*/") {
+                    block_comment = true;
+                }
+                continue;
+            }
+
+            if has_unclosed_block_comment(l) {
+                block_comment = true;
+            }
+
+            if let Some(end_pat) = find_raw_string_end_delim(l) {
+                raw_end = Some(end_pat);
+            }
         }
 
-        // Net closing braces on this line (`}`, `};`, `} as;`, `} while (...);`, etc.)
-        if closes > opens {
-            let diff = closes - opens;
-            let mut closed_self_contained = false;
-            for _ in 0..diff {
-                if stack.len() > 1 {
-                    if let Some((_, was_sc)) = stack.pop() {
-                        if was_sc {
-                            closed_self_contained = true;
+        let mut insert_before = vec![false; n];
+
+        // Separate #include groups from #define groups, and ensure blank lines around multiline #define blocks.
+        for i in 0..n {
+            if !in_comment[i] && !in_raw_str[i] {
+                let t = lines[i].trim_start();
+                if t.starts_with("#define") && i > 0 && lines[i - 1].trim_start().starts_with("#include") {
+                    insert_before[i] = true;
+                } else if t.starts_with("#include")
+                    && i > 0
+                    && (lines[i - 1].trim_start().starts_with("#define") || in_macro[i - 1])
+                {
+                    insert_before[i] = true;
+                }
+            }
+        }
+
+        let mut m_idx = 0usize;
+        while m_idx < n {
+            let t = lines[m_idx].trim_start();
+            if t.starts_with("#define") && lines[m_idx].trim_end().ends_with('\\') {
+                let start_m = m_idx;
+                let mut end_m = m_idx;
+                let mut in_mc_comment = has_unclosed_block_comment(lines[m_idx]);
+                while end_m + 1 < n && (lines[end_m].trim_end().ends_with('\\') || in_mc_comment) {
+                    end_m += 1;
+                    if in_mc_comment {
+                        if lines[end_m].contains("*/") {
+                            in_mc_comment = false;
+                        }
+                    } else if has_unclosed_block_comment(lines[end_m]) {
+                        in_mc_comment = true;
+                    }
+                }
+                if end_m > start_m {
+                    let mut top = start_m;
+                    while top > 0 {
+                        let pt = lines[top - 1].trim();
+                        if pt.starts_with("//") || pt.starts_with("/*") || pt.starts_with('*') || pt.ends_with("*/") {
+                            top -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if top > 0 {
+                        let prev = lines[top - 1].trim();
+                        if !prev.is_empty()
+                            && prev != "{"
+                            && !prev.starts_with("#ifdef")
+                            && !prev.starts_with("#ifndef")
+                            && !prev.starts_with("#if ")
+                            && !prev.starts_with("#if(")
+                        {
+                            insert_before[top] = true;
+                        }
+                    }
+                    if end_m + 1 < n {
+                        let next = lines[end_m + 1].trim();
+                        if !next.is_empty()
+                            && next != "}"
+                            && next != "};"
+                            && !next.starts_with("#endif")
+                            && !next.starts_with("#else")
+                            && !next.starts_with("#elif")
+                        {
+                            insert_before[end_m + 1] = true;
                         }
                     }
                 }
+                m_idx = end_m + 1;
+            } else {
+                m_idx += 1;
             }
-            if closed_self_contained
-                && !code.starts_with("} else")
-                && !code.starts_with("} while")
-                && !code.starts_with("} catch")
-            {
-                mark_blank_after_block_close(&lines, i, &mut insert_before);
-            }
-            continue;
         }
 
-        // Net opening braces on this line (`opens > closes`)
-        let diff = opens - closes;
-        if in_storage && diff == 1 {
-            let brace_is_standalone = code == "{";
-            let is_var_brace_init = !brace_is_standalone && code.contains('=');
-            if !is_var_brace_init && (brace_is_standalone || is_storage_container_header(code.strip_suffix('{').unwrap_or(code))) {
-                let hdr = mark_blank_before_block_header(
-                    &lines,
-                    &in_macro,
-                    &in_comment,
-                    &in_raw_str,
-                    i,
-                    brace_is_standalone,
-                    &mut insert_before,
-                );
-                let child_kind = if is_storage_container_header(&hdr) {
-                    ScopeKind::StorageContainer
-                } else {
-                    ScopeKind::ExecutionOrValue
-                };
-                stack.push((child_kind, true));
+        // Stack of (ScopeKind, is_self_contained_block). Index 0 is the root file scope.
+        let mut stack: Vec<(ScopeKind, bool)> = vec![(ScopeKind::StorageContainer, false)];
+        let mut preproc_saved_stacks: Vec<Vec<(ScopeKind, bool)>> = Vec::new();
+
+        for i in 0..n {
+            if in_macro[i] || in_comment[i] || in_raw_str[i] {
                 continue;
             }
+            let l = lines[i];
+            let trimmed = line_trimmed_for_comment_check(l);
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                continue;
+            }
+
+            if trimmed.starts_with('#') {
+                if trimmed.starts_with("#ifdef")
+                    || trimmed.starts_with("#ifndef")
+                    || trimmed.starts_with("#if ")
+                    || trimmed.starts_with("#if(")
+                {
+                    preproc_saved_stacks.push(stack.clone());
+                } else if trimmed.starts_with("#elif") || trimmed.starts_with("#else") {
+                    if let Some(saved) = preproc_saved_stacks.last() {
+                        stack = saved.clone();
+                    }
+                } else if trimmed.starts_with("#endif") {
+                    preproc_saved_stacks.pop();
+                }
+                continue;
+            }
+
+            if !l.contains('{') && !l.contains('}') {
+                continue;
+            }
+
+            let code = strip_trailing_comment(l).trim();
+            if code.is_empty() {
+                continue;
+            }
+
+            let (opens, closes) = count_braces_outside_literals(code);
+            if opens == 0 && closes == 0 {
+                continue;
+            }
+
+            let in_storage = stack.last().map(|(k, _)| *k == ScopeKind::StorageContainer).unwrap_or(true);
+
+            // Single-line balanced braces on the same line (e.g. `enum Foo { A, B };`, `Payload p{};`, `if (x) { return; }`)
+            if opens == closes {
+                // Handle `} else {` / `} catch (...) {` where closes == 1 and opens == 1, starting with `}`
+                if code.starts_with('}') && code.ends_with('{') {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                    stack.push((ScopeKind::ExecutionOrValue, false));
+                    continue;
+                }
+                if in_storage && is_single_line_self_contained_block(code) {
+                    let _ = mark_blank_before_block_header(
+                        &lines,
+                        &in_macro,
+                        &in_comment,
+                        &in_raw_str,
+                        i,
+                        false,
+                        &mut insert_before,
+                    );
+                    mark_blank_after_block_close(&lines, i, &mut insert_before);
+                }
+                continue;
+            }
+
+            // Net closing braces on this line (`}`, `};`, `} as;`, `} while (...);`, etc.)
+            if closes > opens {
+                let diff = closes - opens;
+                let mut closed_self_contained = false;
+                for _ in 0..diff {
+                    if stack.len() > 1 {
+                        if let Some((_, was_sc)) = stack.pop() {
+                            if was_sc {
+                                closed_self_contained = true;
+                            }
+                        }
+                    }
+                }
+                if closed_self_contained
+                    && !code.starts_with("} else")
+                    && !code.starts_with("} while")
+                    && !code.starts_with("} catch")
+                {
+                    mark_blank_after_block_close(&lines, i, &mut insert_before);
+                }
+                continue;
+            }
+
+            // Net opening braces on this line (`opens > closes`)
+            let diff = opens - closes;
+            if in_storage && diff == 1 {
+                let brace_is_standalone = code == "{";
+                let is_var_brace_init = !brace_is_standalone && code.contains('=');
+                if !is_var_brace_init && (brace_is_standalone || is_storage_container_header(code.strip_suffix('{').unwrap_or(code))) {
+                    let hdr = mark_blank_before_block_header(
+                        &lines,
+                        &in_macro,
+                        &in_comment,
+                        &in_raw_str,
+                        i,
+                        brace_is_standalone,
+                        &mut insert_before,
+                    );
+                    let child_kind = if is_storage_container_header(&hdr) {
+                        ScopeKind::StorageContainer
+                    } else {
+                        ScopeKind::ExecutionOrValue
+                    };
+                    stack.push((child_kind, true));
+                    continue;
+                }
+            }
+
+            for _ in 0..diff {
+                stack.push((ScopeKind::ExecutionOrValue, false));
+            }
         }
 
-        for _ in 0..diff {
-            stack.push((ScopeKind::ExecutionOrValue, false));
+        let mut any_inserted = false;
+        let mut out = Vec::<&str>::with_capacity(n + 64);
+        for i in 0..n {
+            if insert_before[i] && !out.last().map(|s| s.trim().is_empty()).unwrap_or(true) && !lines[i].trim().is_empty() {
+                out.push("");
+                any_inserted = true;
+            }
+            out.push(lines[i]);
         }
-    }
-
-    let mut out = Vec::<String>::with_capacity(n + 64);
-    for i in 0..n {
-        if insert_before[i] && !out.last().map(|s| s.trim().is_empty()).unwrap_or(true) && !lines[i].trim().is_empty() {
-            out.push(String::new());
+        if any_inserted || !file.ends_with('\n') || file.contains('\r') {
+            let mut s = out.join("\n");
+            s.push('\n');
+            Some(s)
+        } else {
+            None
         }
-        out.push(lines[i].clone());
+    };
+    if let Some(s) = updated {
+        *file = s;
     }
-    *file = out.join("\n") + "\n";
 }
 
 pub fn detect_indentation(line: &str) -> usize {
@@ -2210,7 +2308,10 @@ enum IndentBraceKind {
 }
 
 fn scan_line_brace_balance(code: &str) -> (usize, usize, usize) {
-    let chars: Vec<char> = code.chars().collect();
+    if !code.contains('{') && !code.contains('}') {
+        return (0, 0, 0);
+    }
+    let bytes = code.as_bytes();
     let mut leading_closes = 0usize;
     let mut trailing_closes = 0usize;
     let mut unmatched_opens = 0usize;
@@ -2219,39 +2320,43 @@ fn scan_line_brace_balance(code: &str) -> (usize, usize, usize) {
     let mut in_char = false;
     let mut escaped = false;
     let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
+    while i < bytes.len() {
+        let b = bytes[i];
         if escaped {
             escaped = false;
-            i += 1;
+            i += if b.is_ascii() {
+                1
+            } else {
+                code[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+            };
             continue;
         }
-        if c == '\\' && (in_string || in_char) {
+        if b == b'\\' && (in_string || in_char) {
             escaped = true;
             i += 1;
             continue;
         }
-        if c == '"' && !in_char {
+        if b == b'"' && !in_char {
             seen_non_close_code = true;
             in_string = !in_string;
             i += 1;
             continue;
         }
-        if c == '\'' && !in_string {
+        if b == b'\'' && !in_string {
             seen_non_close_code = true;
             in_char = !in_char;
             i += 1;
             continue;
         }
         if !in_string && !in_char {
-            if i + 1 < chars.len() && c == '/' {
-                if chars[i + 1] == '/' {
+            if i + 1 < bytes.len() && b == b'/' {
+                if bytes[i + 1] == b'/' {
                     break;
                 }
-                if chars[i + 1] == '*' {
+                if bytes[i + 1] == b'*' {
                     i += 2;
-                    while i + 1 < chars.len() {
-                        if chars[i] == '*' && chars[i + 1] == '/' {
+                    while i + 1 < bytes.len() {
+                        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                             i += 2;
                             break;
                         }
@@ -2260,10 +2365,10 @@ fn scan_line_brace_balance(code: &str) -> (usize, usize, usize) {
                     continue;
                 }
             }
-            if c == '{' {
+            if b == b'{' {
                 seen_non_close_code = true;
                 unmatched_opens += 1;
-            } else if c == '}' {
+            } else if b == b'}' {
                 if unmatched_opens > 0 {
                     unmatched_opens -= 1;
                 } else if !seen_non_close_code {
@@ -2271,8 +2376,17 @@ fn scan_line_brace_balance(code: &str) -> (usize, usize, usize) {
                 } else {
                     trailing_closes += 1;
                 }
-            } else if !c.is_whitespace() {
-                seen_non_close_code = true;
+            } else if b.is_ascii() {
+                if !b.is_ascii_whitespace() {
+                    seen_non_close_code = true;
+                }
+            } else {
+                let ch = code[i..].chars().next().unwrap_or(' ');
+                if !ch.is_whitespace() {
+                    seen_non_close_code = true;
+                }
+                i += ch.len_utf8();
+                continue;
             }
         }
         i += 1;
@@ -2887,6 +3001,10 @@ fn spaces_to_tabs(line: &str) -> String {
 }
 
 fn display_width(line: &str) -> usize {
+    if line.is_ascii() {
+        let tabs = line.bytes().filter(|&b| b == b'\t').count();
+        return line.len() + tabs * 3;
+    }
     let mut col = 0;
     for c in line.chars() {
         if c == '\t' {
@@ -2895,7 +3013,7 @@ fn display_width(line: &str) -> usize {
             col += 1;
         }
     }
-    return col;
+    col
 }
 
 pub fn is_standalone_statement_macro_token(tok: &str) -> bool {
@@ -3094,41 +3212,51 @@ fn split_top_level_args(chars: &[char]) -> Vec<String> {
     args
 }
 
-fn has_top_level_logical_op(code: &str) -> bool {
-    let chars: Vec<char> = code.chars().collect();
+fn split_top_level_args_slices(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut args = Vec::<&str>::new();
+    let mut seg_start = 0usize;
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
-    let mut depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut angle_depth = 0usize;
     let mut i = 0usize;
 
-    while i < chars.len() {
-        let c = chars[i];
+    while i < n {
+        let b = bytes[i];
         if escaped {
             escaped = false;
-            i += 1;
+            i += if b.is_ascii() {
+                1
+            } else {
+                s[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+            };
             continue;
         }
-        if c == '\\' && (in_string || in_char) {
+        if b == b'\\' && (in_string || in_char) {
             escaped = true;
             i += 1;
             continue;
         }
-        if c == '"' && !in_char {
+        if b == b'"' && !in_char {
             in_string = !in_string;
             i += 1;
             continue;
         }
-        if c == '\'' && !in_string {
+        if b == b'\'' && !in_string {
             in_char = !in_char;
             i += 1;
             continue;
         }
         if !in_string && !in_char {
-            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '*' {
+            if i + 1 < n && b == b'/' && bytes[i + 1] == b'*' {
                 i += 2;
-                while i + 1 < chars.len() {
-                    if chars[i] == '*' && chars[i + 1] == '/' {
+                while i + 1 < n {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                         i += 2;
                         break;
                     }
@@ -3136,16 +3264,112 @@ fn has_top_level_logical_op(code: &str) -> bool {
                 }
                 continue;
             }
-            match c {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                '|' | '&'
+            match b {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                b'<' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    let prev_is_ident = i > 0
+                        && (bytes[i - 1].is_ascii_alphanumeric()
+                            || bytes[i - 1] == b'_'
+                            || (!bytes[i - 1].is_ascii()
+                                && s[..i].chars().next_back().map(|ch| ch.is_alphanumeric()).unwrap_or(false)));
+                    let next_b = bytes.get(i + 1).copied();
+                    if prev_is_ident
+                        && next_b != Some(b'<')
+                        && next_b != Some(b'=')
+                        && last_word(&s[seg_start..i]) != "operator"
+                    {
+                        angle_depth += 1;
+                    }
+                }
+                b'>' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth > 0 => {
+                    if !(i > 0 && bytes[i - 1] == b'-') {
+                        angle_depth = angle_depth.saturating_sub(1);
+                    }
+                }
+                b',' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 => {
+                    let trimmed = s[seg_start..i].trim();
+                    if !trimmed.is_empty() {
+                        args.push(trimmed);
+                    }
+                    seg_start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+
+    let trimmed = s[seg_start..].trim();
+    if !trimmed.is_empty() {
+        args.push(trimmed);
+    }
+    args
+}
+
+fn has_top_level_logical_op(code: &str) -> bool {
+    if !code.contains(" && ") && !code.contains(" || ") {
+        return false;
+    }
+    let bytes = code.as_bytes();
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += if b.is_ascii() {
+                1
+            } else {
+                code[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+            };
+            continue;
+        }
+        if b == b'\\' && (in_string || in_char) {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_char {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && !in_string {
+            in_char = !in_char;
+            i += 1;
+            continue;
+        }
+        if !in_string && !in_char {
+            if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'|' | b'&'
                     if depth == 0
                         && i > 0
-                        && i + 2 < chars.len()
-                        && chars[i - 1] == ' '
-                        && chars[i + 1] == c
-                        && chars[i + 2] == ' ' =>
+                        && i + 2 < bytes.len()
+                        && bytes[i - 1] == b' '
+                        && bytes[i + 1] == b
+                        && bytes[i + 2] == b' ' =>
                 {
                     return true;
                 }
@@ -3515,8 +3739,14 @@ fn align_trailing_logical_ops(lines: &mut [String], target_len: usize) {
 }
 
 fn try_wrap_conditional_groups(line: &str, target_len: usize, rec_depth: usize) -> Option<Vec<String>> {
+    if !line.contains(" && ") && !line.contains(" || ") {
+        return None;
+    }
     let code_only = strip_trailing_comment(line);
     let code_part = code_only.trim_end();
+    if !code_part.contains(" && ") && !code_part.contains(" || ") {
+        return None;
+    }
     let trailing_comment = &line[code_part.len()..];
     let trimmed_code = code_part.trim_start();
     if trimmed_code.starts_with("template ") || trimmed_code.starts_with("template<") {
@@ -3731,12 +3961,12 @@ fn try_expand_brace_initializer(line: &str, target_len: usize, rec_depth: usize)
         return None;
     }
 
-    let chars: Vec<char> = code_part.chars().collect();
-    let n = chars.len();
+    let bytes = code_part.as_bytes();
+    let n = bytes.len();
     if n < 5 {
         return None;
     }
-    let close_brace_idx = n - 2; // index of `}` in `};`
+    let close_brace_idx = n - 2; // byte index of `}` in `};`
 
     let mut in_string = false;
     let mut in_char = false;
@@ -3749,32 +3979,36 @@ fn try_expand_brace_initializer(line: &str, target_len: usize, rec_depth: usize)
     let mut i = 0usize;
 
     while i < n {
-        let c = chars[i];
+        let b = bytes[i];
         if escaped {
             escaped = false;
-            i += 1;
+            i += if b.is_ascii() {
+                1
+            } else {
+                code_part[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+            };
             continue;
         }
-        if c == '\\' && (in_string || in_char) {
+        if b == b'\\' && (in_string || in_char) {
             escaped = true;
             i += 1;
             continue;
         }
-        if c == '"' && !in_char {
+        if b == b'"' && !in_char {
             in_string = !in_string;
             i += 1;
             continue;
         }
-        if c == '\'' && !in_string {
+        if b == b'\'' && !in_string {
             in_char = !in_char;
             i += 1;
             continue;
         }
         if !in_string && !in_char {
-            if i + 1 < n && c == '/' && chars[i + 1] == '*' {
+            if i + 1 < n && b == b'/' && bytes[i + 1] == b'*' {
                 i += 2;
                 while i + 1 < n {
-                    if chars[i] == '*' && chars[i + 1] == '/' {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                         i += 2;
                         break;
                     }
@@ -3782,30 +4016,41 @@ fn try_expand_brace_initializer(line: &str, target_len: usize, rec_depth: usize)
                 }
                 continue;
             }
-            match c {
-                '(' => paren_depth += 1,
-                ')' => paren_depth = paren_depth.saturating_sub(1),
-                '[' => bracket_depth += 1,
-                ']' => bracket_depth = bracket_depth.saturating_sub(1),
-                '=' if eq_brace_open.is_none()
+            match b {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'=' if eq_brace_open.is_none()
                     && paren_depth == 0
                     && bracket_depth == 0
                     && brace_depth == 0 =>
                 {
-                    let prev_ok = i == 0 || !matches!(chars[i - 1], '=' | '!' | '<' | '>');
-                    let next_ok = i + 1 < n && chars[i + 1] != '=';
+                    let prev_ok = i == 0 || !matches!(bytes[i - 1], b'=' | b'!' | b'<' | b'>');
+                    let next_ok = i + 1 < n && bytes[i + 1] != b'=';
                     if prev_ok && next_ok {
                         let mut k = i + 1;
-                        while k < n && chars[k].is_whitespace() {
-                            k += 1;
+                        while k < n {
+                            if bytes[k].is_ascii_whitespace() {
+                                k += 1;
+                            } else if !bytes[k].is_ascii() {
+                                let ch = code_part[k..].chars().next().unwrap_or('x');
+                                if ch.is_whitespace() {
+                                    k += ch.len_utf8();
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
                         }
-                        if k < n && chars[k] == '{' {
+                        if k < n && bytes[k] == b'{' {
                             eq_brace_open = Some(k);
                         }
                     }
                 }
-                '{' => brace_depth += 1,
-                '}' => {
+                b'{' => brace_depth += 1,
+                b'}' => {
                     brace_depth = brace_depth.saturating_sub(1);
                     if eq_brace_open.is_some() && brace_depth == 0 && matching_close.is_none() {
                         matching_close = Some(i);
@@ -3822,49 +4067,56 @@ fn try_expand_brace_initializer(line: &str, target_len: usize, rec_depth: usize)
         return None;
     }
 
-    let elems = split_top_level_args(&chars[open_brace_idx + 1..close_brace_idx]);
+    let elems = split_top_level_args_slices(&code_part[open_brace_idx + 1..close_brace_idx]);
     if elems.len() < 2 {
         return None;
     }
 
-    let prefix_with_brace: String = chars[..=open_brace_idx].iter().collect();
+    let prefix_with_brace = &code_part[..=open_brace_idx];
     if elems[0].starts_with('{') {
-        let first_inline_width = display_width(&prefix_with_brace) + display_width(&elems[0]) + 1;
+        let first_inline_width = display_width(prefix_with_brace) + display_width(elems[0]) + 1;
         if first_inline_width <= target_len {
             return None;
         }
     }
 
-    let base_tabs = line.chars().take_while(|&c| c == '\t').count();
+    let base_tabs = line.bytes().take_while(|&b| b == b'\t').count();
     let elem_indent = "\t".repeat(base_tabs + 1);
+    let indent_w = (base_tabs + 1) * 4;
 
     let mut packed_lines = Vec::<String>::new();
-    packed_lines.push(prefix_with_brace);
+    packed_lines.push(prefix_with_brace.to_string());
 
     let mut cur_line = String::new();
-    for (idx, elem) in elems.iter().enumerate() {
-        let piece = if idx + 1 < elems.len() {
-            format!("{},", elem)
-        } else {
-            format!("{}}};", elem)
-        };
+    let mut cur_w = 0usize;
+    for (idx, &elem) in elems.iter().enumerate() {
+        let suffix = if idx + 1 < elems.len() { "," } else { "};" };
+        let piece_w = display_width(elem) + suffix.len();
         if cur_line.is_empty() {
-            cur_line = format!("{}{}", elem_indent, piece);
+            cur_line = String::with_capacity(target_len.max(elem_indent.len() + elem.len() + suffix.len()) + 16);
+            cur_line.push_str(&elem_indent);
+            cur_line.push_str(elem);
+            cur_line.push_str(suffix);
+            cur_w = indent_w + piece_w;
+        } else if cur_w + 1 + piece_w <= target_len {
+            cur_line.push(' ');
+            cur_line.push_str(elem);
+            cur_line.push_str(suffix);
+            cur_w += 1 + piece_w;
         } else {
-            let candidate = format!("{} {}", cur_line, piece);
-            if display_width(&candidate) <= target_len {
-                cur_line = candidate;
-            } else {
-                packed_lines.push(cur_line);
-                cur_line = format!("{}{}", elem_indent, piece);
-            }
+            packed_lines.push(cur_line);
+            cur_line = String::with_capacity(target_len.max(elem_indent.len() + elem.len() + suffix.len()) + 16);
+            cur_line.push_str(&elem_indent);
+            cur_line.push_str(elem);
+            cur_line.push_str(suffix);
+            cur_w = indent_w + piece_w;
         }
     }
     if !cur_line.is_empty() {
         packed_lines.push(cur_line);
     }
 
-    let mut out_lines = Vec::<String>::new();
+    let mut out_lines = Vec::<String>::with_capacity(packed_lines.len());
     for pl in packed_lines {
         if rec_depth < 4 && display_width(&pl) > target_len {
             out_lines.extend(wrap_single_long_line_depth(&pl, target_len, rec_depth + 1));
@@ -4817,12 +5069,16 @@ pub fn add_blank_lines_back(file: &mut String, target_lines: Vec<(usize, String)
 }
 
 fn join_single_line_constructs(file: &mut String, style: Style) {
+    if !file.contains("switch") {
+        return;
+    }
     let allman = matches!(style, Style::Allman);
     let updated = {
         let lines: Vec<&str> = file.split('\n').collect();
         let mut parts: Vec<Cow<'_, str>> = Vec::with_capacity(lines.len());
         let mut temp = String::new();
         let mut end = true;
+        let mut any_changed = false;
         let mut in_macro_cont = false;
         let mut in_macro_block_comment = false;
         let mut in_block_comment = false;
@@ -4893,6 +5149,7 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                     temp.push_str(line.trim_end());
                     temp.push(' ');
                     end = false;
+                    any_changed = true;
                     continue;
                 }
             } else {
@@ -4901,6 +5158,7 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                     temp.push_str(line.trim_end());
                     temp.push(' ');
                     end = false;
+                    any_changed = true;
                     continue;
                 }
             }
@@ -4922,20 +5180,26 @@ fn join_single_line_constructs(file: &mut String, style: Style) {
                 raw_end = Some(end_pat);
             }
         }
-        parts.join("\n")
+        if any_changed {
+            Some(parts.join("\n"))
+        } else {
+            None
+        }
     };
-    *file = updated;
+    if let Some(s) = updated {
+        *file = s;
+    }
 }
 
 fn shift_back_preproc_lines(file: &mut String) {
     let updated = {
-        let lines = file.split('\n');
-        let mut parts: Vec<&str> = Vec::new();
+        let mut parts: Vec<&str> = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
+        let mut any_changed = false;
         let mut in_macro_cont = false;
         let mut in_macro_block_comment = false;
         let mut in_block_comment = false;
         let mut raw_end: Option<String> = None;
-        for line in lines {
+        for line in file.split('\n') {
             if let Some(ref end_pat) = raw_end {
                 parts.push(line);
                 if line.contains(end_pat) {
@@ -4963,20 +5227,30 @@ fn shift_back_preproc_lines(file: &mut String) {
                 continue;
             }
             let trimmed = line_trimmed_for_comment_check(line);
-            let code_only = strip_trailing_comment(line);
-            let code_trimmed = code_only.trim_end();
             if trimmed.starts_with('#') {
-                parts.push(line.trim_start());
+                let shifted = line.trim_start();
+                if shifted.len() != line.len() {
+                    any_changed = true;
+                }
+                parts.push(shifted);
                 in_macro_block_comment = has_unclosed_block_comment(trimmed);
                 in_macro_cont = line.trim_end().ends_with('\\') || in_macro_block_comment;
                 continue;
-            } else if !trimmed.starts_with("//")
+            } else if line.contains(':')
+                && !trimmed.starts_with("//")
                 && !trimmed.starts_with("/*")
                 && !trimmed.starts_with('*')
-                && code_trimmed.ends_with(':')
-                && !code_trimmed.ends_with("::")
             {
-                parts.push(remove_single_tab(line));
+                let code_trimmed = strip_trailing_comment(line).trim_end();
+                if code_trimmed.ends_with(':') && !code_trimmed.ends_with("::") {
+                    let shifted = remove_single_tab(line);
+                    if shifted.len() != line.len() {
+                        any_changed = true;
+                    }
+                    parts.push(shifted);
+                } else {
+                    parts.push(line);
+                }
             } else {
                 parts.push(line);
             }
@@ -4987,130 +5261,152 @@ fn shift_back_preproc_lines(file: &mut String) {
                 raw_end = Some(end_pat);
             }
         }
-        parts.join("\n")
+        if any_changed {
+            Some(parts.join("\n"))
+        } else {
+            None
+        }
     };
-    *file = updated;
+    if let Some(s) = updated {
+        *file = s;
+    }
 }
 
 pub fn close_empty_curly_brace_blocks(file: &mut String) {
     let has_trailing_nl = file.ends_with('\n');
-    let lines: Vec<String> = file.lines().map(|x| x.to_string()).collect();
-    if lines.len() < 2 {
-        return;
-    }
-    let mut out = Vec::<String>::with_capacity(lines.len());
-    let mut in_block_comment = false;
-    let mut in_macro_cont = false;
-    let mut raw_end: Option<String> = None;
-    let mut i = 0usize;
-
-    while i < lines.len() {
-        let l = &lines[i];
-        let trimmed = line_trimmed_for_comment_check(l);
-
-        if in_macro_cont {
-            in_macro_cont = l.trim_end().ends_with('\\');
-            out.push(l.clone());
-            i += 1;
-            continue;
+    let updated = {
+        let lines: Vec<&str> = file.lines().collect();
+        if lines.len() < 2 {
+            return;
         }
-        if trimmed.starts_with('#') && l.trim_end().ends_with('\\') {
-            in_macro_cont = true;
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
+        let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(lines.len());
+        let mut any_changed = file.contains('\r');
+        let mut in_block_comment = false;
+        let mut in_macro_cont = false;
+        let mut raw_end: Option<String> = None;
+        let mut i = 0usize;
 
-        if let Some(ref end_pat) = raw_end {
-            if l.contains(end_pat.as_str()) {
-                raw_end = None;
+        while i < lines.len() {
+            let l = lines[i];
+            let trimmed = line_trimmed_for_comment_check(l);
+
+            if in_macro_cont {
+                in_macro_cont = l.trim_end().ends_with('\\');
+                out.push(Cow::Borrowed(l));
+                i += 1;
+                continue;
             }
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
-        if in_block_comment {
-            if trimmed.contains("*/") {
-                in_block_comment = false;
+            if trimmed.starts_with('#') && l.trim_end().ends_with('\\') {
+                in_macro_cont = true;
+                out.push(Cow::Borrowed(l));
+                i += 1;
+                continue;
             }
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            if !trimmed.contains("*/") {
+
+            if let Some(ref end_pat) = raw_end {
+                if l.contains(end_pat.as_str()) {
+                    raw_end = None;
+                }
+                out.push(Cow::Borrowed(l));
+                i += 1;
+                continue;
+            }
+            if in_block_comment {
+                if trimmed.contains("*/") {
+                    in_block_comment = false;
+                }
+                out.push(Cow::Borrowed(l));
+                i += 1;
+                continue;
+            }
+            if trimmed.starts_with("/*") {
+                if !trimmed.contains("*/") {
+                    in_block_comment = true;
+                }
+                out.push(Cow::Borrowed(l));
+                i += 1;
+                continue;
+            }
+            if has_unclosed_block_comment(l) {
                 in_block_comment = true;
-            }
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
-        if has_unclosed_block_comment(l) {
-            in_block_comment = true;
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
-        if let Some(end_pat) = find_raw_string_end_delim(l) {
-            raw_end = Some(end_pat);
-            out.push(l.clone());
-            i += 1;
-            continue;
-        }
-
-        // Collapse empty function/method bodies: `void example()\n{\n}` -> `void example() {}`
-        if i + 2 < lines.len()
-            && lines[i + 1].trim() == "{"
-            && !line_trimmed_for_comment_check(&lines[i + 2]).starts_with("//")
-            && !line_trimmed_for_comment_check(&lines[i + 2]).starts_with("/*")
-            && !has_unclosed_block_comment(&lines[i + 2])
-            && strip_trailing_comment(&lines[i + 2]).trim() == "}"
-            && is_empty_function_body_header(&lines, i)
-        {
-            let code_i = strip_trailing_comment(&lines[i]).trim_end();
-            let trail_i = &lines[i][code_i.len()..];
-            let code_close = strip_trailing_comment(&lines[i + 2]).trim_end();
-            let trail_close = &lines[i + 2][code_close.len()..];
-            if trail_i.is_empty() || trail_close.is_empty() {
-                let trailing = if !trail_i.is_empty() { trail_i } else { trail_close };
-                out.push(format!("{} {{}}{}", code_i, trailing));
-                i += 3;
+                out.push(Cow::Borrowed(l));
+                i += 1;
                 continue;
             }
-        }
-
-        // Collapse same-line `{` + next-line `}` (empty control flow and empty lambdas, excluding `case`/`default`)
-        let code_i_start = strip_trailing_comment(&lines[i]).trim_start();
-        let is_case_or_default = code_i_start.starts_with("case ")
-            || code_i_start.starts_with("case(")
-            || code_i_start.starts_with("default:")
-            || code_i_start.starts_with("default :");
-        if i + 1 < lines.len()
-            && !is_case_or_default
-            && lines[i].trim_end().ends_with('{')
-            && strip_trailing_comment(&lines[i]).trim_end().ends_with('{')
-            && lines[i].trim() != "{"
-        {
-            let next_trim = lines[i + 1].trim();
-            let is_plain_close = next_trim == "}";
-            let is_lambda_close = next_trim.starts_with('}')
-                && !next_trim[1..].is_empty()
-                && next_trim[1..].chars().all(|c| matches!(c, ';' | ',' | ')'))
-                && lines[i].contains(']');
-            if is_plain_close || is_lambda_close {
-                out.push(format!("{}{}", lines[i].trim_end(), next_trim));
-                i += 2;
+            if let Some(end_pat) = find_raw_string_end_delim(l) {
+                raw_end = Some(end_pat);
+                out.push(Cow::Borrowed(l));
+                i += 1;
                 continue;
             }
+
+            // Collapse empty function/method bodies: `void example()\n{\n}` -> `void example() {}`
+            if i + 2 < lines.len()
+                && lines[i + 1].trim() == "{"
+                && lines[i + 2].trim_start().starts_with('}')
+                && !line_trimmed_for_comment_check(lines[i + 2]).starts_with("//")
+                && !line_trimmed_for_comment_check(lines[i + 2]).starts_with("/*")
+                && !has_unclosed_block_comment(lines[i + 2])
+                && strip_trailing_comment(lines[i + 2]).trim() == "}"
+                && is_empty_function_body_header(&lines, i)
+            {
+                let code_i = strip_trailing_comment(lines[i]).trim_end();
+                let trail_i = &lines[i][code_i.len()..];
+                let code_close = strip_trailing_comment(lines[i + 2]).trim_end();
+                let trail_close = &lines[i + 2][code_close.len()..];
+                if trail_i.is_empty() || trail_close.is_empty() {
+                    let trailing = if !trail_i.is_empty() { trail_i } else { trail_close };
+                    out.push(Cow::Owned(format!("{} {{}}{}", code_i, trailing)));
+                    any_changed = true;
+                    i += 3;
+                    continue;
+                }
+            }
+
+            // Collapse same-line `{` + next-line `}` (empty control flow and empty lambdas, excluding `case`/`default`)
+            if i + 1 < lines.len()
+                && l.trim_end().ends_with('{')
+                && l.trim() != "{"
+                && lines[i + 1].trim_start().starts_with('}')
+            {
+                let code_i = strip_trailing_comment(l);
+                let code_i_start = code_i.trim_start();
+                let is_case_or_default = code_i_start.starts_with("case ")
+                    || code_i_start.starts_with("case(")
+                    || code_i_start.starts_with("default:")
+                    || code_i_start.starts_with("default :");
+                if !is_case_or_default && code_i.trim_end().ends_with('{') {
+                    let next_trim = lines[i + 1].trim();
+                    let is_plain_close = next_trim == "}";
+                    let is_lambda_close = next_trim.starts_with('}')
+                        && !next_trim[1..].is_empty()
+                        && next_trim[1..].chars().all(|c| matches!(c, ';' | ',' | ')'))
+                        && l.contains(']');
+                    if is_plain_close || is_lambda_close {
+                        out.push(Cow::Owned(format!("{}{}", l.trim_end(), next_trim)));
+                        any_changed = true;
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+
+            out.push(Cow::Borrowed(l));
+            i += 1;
         }
 
-        out.push(l.clone());
-        i += 1;
-    }
-
-    *file = out.join("\n");
-    if has_trailing_nl {
-        file.push('\n');
+        if any_changed {
+            let mut joined = out.join("\n");
+            if has_trailing_nl {
+                joined.push('\n');
+            }
+            Some(joined)
+        } else {
+            None
+        }
+    };
+    if let Some(s) = updated {
+        *file = s;
     }
 }
 
@@ -6676,5 +6972,6 @@ mod tests {
         assert_eq!(lines[5], "\t} while (0)");
     }
 }
+
 
 
