@@ -23,6 +23,7 @@ impl ast::AstLang for CAst {
         match node.grammar_name() {
             "macro_type_specifier" => Some(Cow::Owned(handle_macro_type_specifier(node, src))),
             "generic_expression" => Some(Cow::Owned(handle_generic_expression(node, src))),
+            "linkage_specification" => Some(Cow::Owned(ast::handle_linkage_specification(&CTX, node, src))),
             _ => None,
         }
     }
@@ -60,10 +61,15 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 last_group_kind = "declaration";
             },
             "function_definition" => {
-                pending_incomplete_decl = false;
-                if last_group_kind != "function_definition" { result += "\n"; }
                 let function_definition = ast::handle_function_definition(&CTX, child, src);
-                let _ = write!(result, "{}\n\n", function_definition);
+                if pending_incomplete_decl {
+                    utils::merge_incomplete_decl_into_result(&mut result, &function_definition);
+                    result += "\n";
+                    pending_incomplete_decl = false;
+                } else {
+                    if last_group_kind != "function_definition" { result += "\n"; }
+                    let _ = write!(result, "{}\n\n", function_definition);
+                }
                 last_group_kind = "function_definition";
             },
             "expression_statement" => {
@@ -202,6 +208,12 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 let _ = write!(result, "{}\n\n", declaration_list);
                 last_group_kind = "declaration_list";
             },
+            "linkage_specification" => {
+                pending_incomplete_decl = false;
+                let linkage_specification = ast::handle_linkage_specification(&CTX, child, src);
+                let _ = write!(result, "{}\n\n", linkage_specification);
+                last_group_kind = "linkage_specification";
+            },
             "macro_type_specifier" => {
                 pending_incomplete_decl = false;
                 if last_group_kind.contains("preproc") {
@@ -253,6 +265,18 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
                 let _ = write!(result, "{}\n\n", preproc_else);
                 last_group_kind = "preproc_else";
+            },
+            "#endif" => {
+                if !child.is_missing() {
+                    result += "#endif\n\n";
+                    last_group_kind = "preproc_ifdef";
+                }
+            },
+            "}" => {
+                if !child.is_missing() {
+                    result += "}\n\n";
+                    last_group_kind = "}";
+                }
             },
             ";" => (), // handled in functions above
             _ => println!("Unknown c grammar name 1: {}\n", &child.grammar_name()),

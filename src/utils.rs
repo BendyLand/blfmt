@@ -1138,11 +1138,89 @@ fn split_keyword_to_newlines(line: &str, keyword: &str) -> String {
     return out;
 }
 
+fn find_allman_open_brace(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut first_open: Option<usize> = None;
+    let mut i = 0usize;
+
+    while i < n {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && (in_string || in_char) {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_char {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && !in_string {
+            in_char = !in_char;
+            i += 1;
+            continue;
+        }
+        if !in_string && !in_char {
+            if i + 1 < n && b == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < n && b == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < n {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'{' && first_open.is_none() {
+                first_open = Some(i);
+            } else if b == b'}' && first_open.is_some() {
+                return None;
+            }
+        }
+        i += 1;
+    }
+
+    let pos = first_open?;
+    if line[..pos].trim().is_empty() {
+        return None;
+    }
+    Some(pos)
+}
+
 fn format_to_allman(file: &mut String) {
     let mut split_lines = Vec::<String>::new();
     let mut in_macro_cont = false;
+    let mut in_block_comment = false;
+    let mut raw_end: Option<String> = None;
     for line in file.lines() {
-        let trimmed = line.trim_start();
+        if let Some(ref end_pat) = raw_end {
+            split_lines.push(line.to_string());
+            if line.contains(end_pat) {
+                raw_end = None;
+            }
+            continue;
+        }
+        if in_block_comment {
+            split_lines.push(line.to_string());
+            if line.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        let trimmed = line_trimmed_for_comment_check(line);
         if in_macro_cont {
             split_lines.push(line.to_string());
             in_macro_cont = line.trim_end().ends_with('\\');
@@ -1153,6 +1231,18 @@ fn format_to_allman(file: &mut String) {
             in_macro_cont = line.trim_end().ends_with('\\');
             continue;
         }
+        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+            split_lines.push(line.to_string());
+            if has_unclosed_block_comment(line) {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if let Some(end_pat) = find_raw_string_end_delim(line) {
+            split_lines.push(line.to_string());
+            raw_end = Some(end_pat);
+            continue;
+        }
         let s1 = split_keyword_to_newlines(line, "else");
         for sub in s1.split('\n') {
             let s2 = split_keyword_to_newlines(sub, "catch");
@@ -1160,39 +1250,67 @@ fn format_to_allman(file: &mut String) {
                 split_lines.push(sub2.to_string());
             }
         }
+        if has_unclosed_block_comment(line) {
+            in_block_comment = true;
+        }
     }
-    let mut lines = split_lines;
-    let mut i = 0;
+
+    let mut out_lines = Vec::<String>::with_capacity(split_lines.len() + 128);
     in_macro_cont = false;
-    while i < lines.len() {
-        let line = lines[i].trim_start();
-        if in_macro_cont {
-            in_macro_cont = lines[i].trim_end().ends_with('\\');
-            i += 1;
-            continue;
-        }
-        if line.starts_with('#') {
-            in_macro_cont = lines[i].trim_end().ends_with('\\');
-            i += 1;
-            continue;
-        }
-        if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
-            i += 1;
-            continue;
-        }
-        if let Some(pos) = lines[i].find('{') {
-            if lines[i].trim() != "{" && !lines[i][pos + 1..].contains('}') {
-                let indent = lines[i].chars().take_while(|&c| c == '\t').collect::<String>();
-                let before = lines[i][..pos].trim_end().to_string();
-                let after = lines[i][pos + 1..].to_string();
-                lines[i] = before;
-                lines.insert(i + 1, format!("{}{{{}", indent, after));
-                i += 1;
+    in_block_comment = false;
+    raw_end = None;
+    for cur in split_lines {
+        if let Some(ref end_pat) = raw_end {
+            if cur.contains(end_pat) {
+                raw_end = None;
             }
+            out_lines.push(cur);
+            continue;
         }
-        i += 1;
+        if in_block_comment {
+            if cur.contains("*/") {
+                in_block_comment = false;
+            }
+            out_lines.push(cur);
+            continue;
+        }
+        let trimmed = line_trimmed_for_comment_check(&cur);
+        if in_macro_cont {
+            in_macro_cont = cur.trim_end().ends_with('\\');
+            out_lines.push(cur);
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            in_macro_cont = cur.trim_end().ends_with('\\');
+            out_lines.push(cur);
+            continue;
+        }
+        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+            if has_unclosed_block_comment(&cur) {
+                in_block_comment = true;
+            }
+            out_lines.push(cur);
+            continue;
+        }
+        if let Some(end_pat) = find_raw_string_end_delim(&cur) {
+            raw_end = Some(end_pat);
+            out_lines.push(cur);
+            continue;
+        }
+        if has_unclosed_block_comment(&cur) {
+            in_block_comment = true;
+        }
+        if let Some(pos) = find_allman_open_brace(&cur) {
+            let indent: String = cur.chars().take_while(|&c| c == '\t').collect();
+            let before = cur[..pos].trim_end().to_string();
+            let after = &cur[pos + 1..];
+            out_lines.push(before);
+            out_lines.push(format!("{}{{{}", indent, after));
+        } else {
+            out_lines.push(cur);
+        }
     }
-    *file = lines.join("\n");
+    *file = out_lines.join("\n");
 }
 
 fn format_to_stroustrup(file: &mut String) {
@@ -2696,8 +2814,9 @@ fn remove_blank_lines_from_blocks(file: &mut String) {
                 || prev_non_empty.starts_with("typedef union")
                 || prev_non_empty.starts_with("enum ")
                 || prev_non_empty.starts_with("typedef enum");
+            let is_init_eq = prev_non_empty.ends_with('=');
             let at_block_end = in_block && (line.starts_with('}') || line == "}" || line == "};");
-            if !in_block && line == "{" && !is_ns_or_extern && !is_type_def {
+            if !in_block && line == "{" && !is_ns_or_extern && !is_type_def && !is_init_eq {
                 in_block = true;
             } else if at_block_end {
                 in_block = false;
@@ -4395,28 +4514,40 @@ fn wrap_single_long_line_style(
         }
     }
 
+    let base_indent = "\t".repeat(base_tabs);
     let cont_indent = "\t".repeat(base_tabs + 1);
     let mut output = Vec::<String>::new();
-    let mut current = line.to_string();
+    let all_chars: Vec<char> = line.chars().collect();
+    let mut start = 0usize;
+    let mut prefix_indent = "";
 
-    for _ in 0..16 {
-        if display_width(strip_trailing_comment(&current)) <= target_len {
+    loop {
+        let slice = &all_chars[start..];
+        if slice.is_empty() {
             break;
         }
-        let chars: Vec<char> = current.chars().collect();
-        let mut col = 0usize;
+        let prefix_col = prefix_indent.len() * 4;
+        // Fast check whether remaining slice (excluding trailing comment) fits within target_len
+        let rem_str: String = slice.iter().collect();
+        let rem_code = strip_trailing_comment(&rem_str);
+        if prefix_col + display_width(rem_code) <= target_len {
+            output.push(format!("{}{}", prefix_indent, rem_str));
+            return output;
+        }
+
+        let mut col = prefix_col;
         let mut in_string = false;
         let mut in_char = false;
         let mut escaped = false;
-        let mut best_comma: Option<(usize, usize)> = None; // (char_idx_after_comma, depth)
+        let mut best_comma: Option<(usize, usize)> = None; // (char_idx_after_comma_in_slice, depth)
         let mut fallback_comma: Option<(usize, usize)> = None;
-        let mut best_logic: Option<(usize, usize)> = None; // (char_idx_after_op, depth)
+        let mut best_logic: Option<(usize, usize)> = None; // (char_idx_after_op_in_slice, depth)
         let mut fallback_logic: Option<(usize, usize)> = None;
         let mut depth = 0usize;
 
         let mut i = 0usize;
-        while i < chars.len() {
-            let c = chars[i];
+        while i < slice.len() {
+            let c = slice[i];
             col += if c == '\t' { 4 } else { 1 };
             if escaped {
                 escaped = false;
@@ -4442,25 +4573,24 @@ fn wrap_single_long_line_style(
                 i += 1;
                 continue;
             }
-            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '/' {
+            if i + 1 < slice.len() && c == '/' && slice[i + 1] == '/' {
                 break;
             }
-            if i + 1 < chars.len() && c == '/' && chars[i + 1] == '*' {
-                // Skip inline `/* ... */` block comments; break only if unclosed or trailing
+            if i + 1 < slice.len() && c == '/' && slice[i + 1] == '*' {
                 let mut k = i + 2;
-                let mut add_col = 1usize; // `chars[i + 1]` (`*`)
+                let mut add_col = 1usize;
                 let mut found_end = false;
-                while k + 1 < chars.len() {
-                    if chars[k] == '*' && chars[k + 1] == '/' {
+                while k + 1 < slice.len() {
+                    if slice[k] == '*' && slice[k + 1] == '/' {
                         add_col += 2;
                         k += 2;
                         found_end = true;
                         break;
                     }
-                    add_col += if chars[k] == '\t' { 4 } else { 1 };
+                    add_col += if slice[k] == '\t' { 4 } else { 1 };
                     k += 1;
                 }
-                if found_end && chars[k..].iter().any(|ch| !ch.is_whitespace()) {
+                if found_end && slice[k..].iter().any(|ch| !ch.is_whitespace()) {
                     col += add_col;
                     i = k;
                     continue;
@@ -4470,7 +4600,7 @@ fn wrap_single_long_line_style(
             match c {
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if i + 1 < chars.len() && chars[i + 1] == ' ' => {
+                ',' if i + 1 < slice.len() && slice[i + 1] == ' ' => {
                     if col <= target_len {
                         match best_comma {
                             None => best_comma = Some((i + 1, depth)),
@@ -4483,12 +4613,12 @@ fn wrap_single_long_line_style(
                     }
                 }
                 '|' | '&'
-                    if i + 2 < chars.len()
+                    if i + 2 < slice.len()
                         && i > 0
-                        && chars[i - 1] == ' '
-                        && chars[i + 1] == c
-                        && chars[i + 2] == ' '
-                        && chars[..i].iter().any(|ch| !ch.is_whitespace()) =>
+                        && slice[i - 1] == ' '
+                        && slice[i + 1] == c
+                        && slice[i + 2] == ' '
+                        && slice[..i].iter().any(|ch| !ch.is_whitespace()) =>
                 {
                     if col + 2 <= target_len {
                         match best_logic {
@@ -4505,6 +4635,10 @@ fn wrap_single_long_line_style(
                     }
                 }
                 _ => {}
+            }
+            // Early exit on multi-thousand-character initializer rows once we have a top-level comma candidate past target_len
+            if col > target_len && depth == 0 && best_comma.map(|(_, d)| d == 0).unwrap_or(false) && best_logic.is_none() && fallback_logic.is_none() {
+                break;
             }
             i += 1;
         }
@@ -4525,33 +4659,47 @@ fn wrap_single_long_line_style(
         };
 
         if let Some(idx) = split_at {
-            let left: String = chars[..idx].iter().collect();
-            let right_raw: String = chars[idx..].iter().collect();
-            let right_trimmed = right_raw.trim_start();
-            if right_trimmed.is_empty() {
-                break;
+            if idx == 0 {
+                output.push(format!("{}{}", prefix_indent, rem_str));
+                return output;
             }
-            output.push(left.trim_end().to_string());
-            let next_indent = if right_trimmed.starts_with('}') {
-                "\t".repeat(base_tabs)
+            let mut next_start = start + idx;
+            while next_start < all_chars.len() && all_chars[next_start].is_whitespace() {
+                next_start += 1;
+            }
+            if next_start >= all_chars.len() {
+                output.push(format!("{}{}", prefix_indent, rem_str));
+                return output;
+            }
+            let left: String = slice[..idx].iter().collect();
+            output.push(format!("{}{}", prefix_indent, left.trim_end()));
+            prefix_indent = if all_chars[next_start] == '}' {
+                base_indent.as_str()
             } else {
-                cont_indent.clone()
+                cont_indent.as_str()
             };
-            current = format!("{}{}", next_indent, right_trimmed);
-            if rec_depth < 4 && !has_top_level_logical_op(strip_trailing_comment(&current)) {
-                if display_width(strip_trailing_comment(&current)) > target_len {
-                    if let Some(expanded) = try_expand_paren_call(&current, target_len, rec_depth + 1) {
+            start = next_start;
+
+            let right_peek = &all_chars[start..];
+            let looks_like_call_tail = !right_peek.ends_with(&['}', ';'])
+                && !right_peek.ends_with(&['}', ','])
+                && right_peek.contains(&'(');
+            if rec_depth < 4 && looks_like_call_tail {
+                let candidate = format!("{}{}", prefix_indent, right_peek.iter().collect::<String>());
+                let cand_code = strip_trailing_comment(&candidate);
+                if !has_top_level_logical_op(cand_code) && display_width(cand_code) > target_len {
+                    if let Some(expanded) = try_expand_paren_call(&candidate, target_len, rec_depth + 1) {
                         output.extend(expanded);
                         return output;
                     }
                 }
             }
         } else {
-            break;
+            output.push(format!("{}{}", prefix_indent, rem_str));
+            return output;
         }
     }
 
-    output.push(current);
     return output;
 }
 

@@ -22,7 +22,18 @@ pub trait AstLang {
 
 #[inline]
 fn lang_node<'a, L: AstLang>(ctx: &L, node: Node, src: &'a str) -> Cow<'a, str> {
-    ctx.dispatch_node(node, src).unwrap_or(Cow::Borrowed(""))
+    match ctx.dispatch_node(node, src) {
+        Some(res) => res,
+        None => {
+            println!(
+                "You shouldn't be here ({} lang_node): {}: {}\n",
+                L::LANG,
+                node.grammar_name(),
+                node.utf8_text(src.as_bytes()).unwrap_or("")
+            );
+            Cow::Borrowed(node.utf8_text(src.as_bytes()).unwrap_or(""))
+        },
+    }
 }
 
 pub fn node_has_missing_semicolon(root: Node) -> bool {
@@ -6902,7 +6913,9 @@ pub fn handle_preproc_ifdef<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 temp += "#ifdef ";
             },
             "#endif" => {
-                parts.push(Cow::Borrowed("#endif"));
+                if !node.is_missing() {
+                    parts.push(Cow::Borrowed("#endif"));
+                }
             },
             "identifier" => {
                 let identifier = handle_identifier(ctx, node, src);
@@ -7131,7 +7144,9 @@ pub fn handle_preproc_if<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
                 temp += "#if ";
             },
             "#endif" => {
-                parts.push(Cow::Borrowed("#endif"));
+                if !node.is_missing() {
+                    parts.push(Cow::Borrowed("#endif"));
+                }
             },
             "binary_expression" => {
                 let binary_expression = handle_binary_expression(ctx, node, src);
@@ -8090,14 +8105,63 @@ pub fn handle_subscript_designator<L: AstLang>(ctx: &L, root: Node, src: &str) -
         match node.grammar_name() {
             "[" => result += "[",
             "]" => result += "]",
+            "..." => result += " ... ",
             "number_literal" => result += handle_number_literal(node, src),
             "identifier" => result += handle_identifier(ctx, node, src),
+            "qualified_identifier" => result += &lang_node(ctx, node, src),
+            "char_literal" => result += handle_char_literal(node, src),
+            "true" => result += "true",
+            "false" => result += "false",
             "binary_expression" => result += handle_binary_expression(ctx, node, src).as_str(),
-            "char_literal" if !L::IS_CPP => result += handle_char_literal(node, src),
-            _ => println!("You shouldn't be here (cpp subscript_designator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            "unary_expression" => result += handle_unary_expression(ctx, node, src).as_str(),
+            "call_expression" => result += handle_call_expression(ctx, node, src).as_str(),
+            "parenthesized_expression" => result += handle_parenthesized_expression(ctx, node, src).as_str(),
+            "cast_expression" => result += handle_cast_expression(ctx, node, src).as_str(),
+            "sizeof_expression" => result += handle_sizeof_expression(ctx, node, src).as_str(),
+            "offsetof_expression" => result += handle_offsetof_expression(ctx, node, src).as_str(),
+            "alignof_expression" => result += handle_alignof_expression(ctx, node, src).as_str(),
+            "conditional_expression" => result += handle_conditional_expression(ctx, node, src).as_str(),
+            "subscript_expression" => result += handle_subscript_expression(ctx, node, src).as_str(),
+            "field_expression" => result += handle_field_expression(ctx, node, src).as_str(),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    println!("You shouldn't be here (cpp subscript_designator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                }
+            },
         }
     }
     return result;
+}
+
+pub fn handle_linkage_specification<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "extern" => result += "extern ",
+            "string_literal" => {
+                let _ = write!(result, "{} ", handle_string_literal(ctx, node, src));
+            },
+            "declaration_list" => {
+                let declaration_list = handle_declaration_list(ctx, node, src);
+                result += &declaration_list;
+            },
+            "declaration" => result += handle_declaration(ctx, node, src).as_str(),
+            "function_definition" => result += handle_function_definition(ctx, node, src).as_str(),
+            "type_definition" => result += handle_type_definition(ctx, node, src).as_str(),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => println!("You shouldn't be here (cpp linkage_specification): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+        }
+    }
+    result.trim_end().to_string()
 }
 
 pub fn handle_compound_literal_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
@@ -8547,27 +8611,26 @@ pub fn handle_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 utils::push_comment_to_parts(&mut parts, &comment, node.start_byte(), src, false);
             },
             "declaration" => {
-                if L::IS_CPP {
-                    let missing_semi = node_has_missing_semicolon(node);
-                    let declaration = handle_declaration(ctx, node, src);
-                    if pending_incomplete_decl {
-                        utils::merge_incomplete_decl_into_parts(&mut parts, &declaration);
-                    } else {
-                        parts.push(Cow::from(declaration));
-                    }
-                    pending_incomplete_decl = missing_semi;
+                let missing_semi = node_has_missing_semicolon(node);
+                let mut declaration = handle_declaration(ctx, node, src);
+                if !L::IS_CPP && declaration.contains(" *") {
+                    declaration = utils::remove_pointer_spaces_owned(declaration);
+                }
+                if pending_incomplete_decl {
+                    utils::merge_incomplete_decl_into_parts(&mut parts, &declaration);
                 } else {
-                    let mut declaration = handle_declaration(ctx, node, src);
-                    if declaration.contains("*") {
-                        declaration = utils::remove_pointer_spaces(&declaration);
-                    }
                     parts.push(Cow::from(declaration));
                 }
+                pending_incomplete_decl = missing_semi;
             },
             "function_definition" => {
-                pending_incomplete_decl = false;
                 let function_definition = handle_function_definition(ctx, node, src);
-                parts.push(Cow::from(format!("{}\n", function_definition)));
+                if pending_incomplete_decl {
+                    utils::merge_incomplete_decl_into_parts(&mut parts, &format!("{}\n", function_definition));
+                    pending_incomplete_decl = false;
+                } else {
+                    parts.push(Cow::from(format!("{}\n", function_definition)));
+                }
             },
             "struct_specifier" => {
                 let struct_specifier = handle_struct_specifier(ctx, node, src);

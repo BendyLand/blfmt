@@ -41,7 +41,7 @@ impl ast::AstLang for CppAst {
             "for_range_loop" => Some(Cow::Owned(handle_for_range_loop(node, src))),
             "friend_declaration" => Some(Cow::Owned(handle_friend_declaration(node, src))),
             "lambda_expression" => Some(Cow::Owned(handle_lambda_expression(node, src))),
-            "linkage_specification" => Some(Cow::Owned(handle_linkage_specification(node, src))),
+            "linkage_specification" => Some(Cow::Owned(ast::handle_linkage_specification(&CTX, node, src))),
             "namespace_alias_definition" => Some(Cow::Owned(handle_namespace_alias_definition(node, src))),
             "namespace_definition" => Some(Cow::Owned(handle_namespace_definition(node, src))),
             "new_expression" => Some(Cow::Owned(handle_new_expression(node, src))),
@@ -439,7 +439,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 last_group_kind = "template_instantiation";
             },
             "linkage_specification" => {
-                let linkage_specification = handle_linkage_specification(child, src);
+                let linkage_specification = ast::handle_linkage_specification(&CTX, child, src);
                 let _ = write!(result, "{}\n\n", linkage_specification);
                 last_group_kind = "linkage_specification";
             },
@@ -592,8 +592,10 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
                 last_group_kind = "preproc_if";
             },
             "#endif" => {
-                result += "#endif\n\n";
-                last_group_kind = "preproc_ifdef";
+                if !child.is_missing() {
+                    result += "#endif\n\n";
+                    last_group_kind = "preproc_ifdef";
+                }
             },
             "#else" => {
                 result += "#else\n";
@@ -2492,25 +2494,6 @@ fn handle_template_instantiation(root: Node, src: &str) -> String {
     }
     let result = parts.join(" ");
     return utils::remove_unnecessary_spaces(&result);
-}
-
-fn handle_linkage_specification(root: Node, src: &str) -> String {
-    let mut result = String::new();
-    for node in root.children(&mut root.walk()) {
-        match node.grammar_name() {
-            "extern" => result += "extern ",
-            "string_literal" => { let _ = write!(result, "{} ", ast::handle_string_literal(&CTX, node, src)); },
-            "declaration_list" => {
-                let declaration_list = ast::handle_declaration_list(&CTX, node, src);
-                result += &declaration_list;
-            },
-            "declaration" => result += ast::handle_declaration(&CTX, node, src).as_str(),
-            "function_definition" => result += ast::handle_function_definition(&CTX, node, src).as_str(),
-            "type_definition" => result += ast::handle_type_definition(&CTX, node, src).as_str(),
-            _ => println!("You shouldn't be here (cpp linkage_specification): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
-        }
-    }
-    return result.trim_end().to_string();
 }
 
 fn handle_delete_expression(root: Node, src: &str) -> String {
