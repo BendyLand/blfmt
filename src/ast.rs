@@ -4924,15 +4924,814 @@ pub fn handle_type_descriptor<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
     return result;
 }
 
+fn is_collection_template_name(raw_name: &str) -> bool {
+    let before_angle = raw_name.split('<').next().unwrap_or(raw_name).trim();
+    let base = before_angle.rsplit("::").next().unwrap_or(before_angle).trim();
+    matches!(
+        base,
+        "vector"
+            | "array"
+            | "list"
+            | "forward_list"
+            | "deque"
+            | "set"
+            | "multiset"
+            | "unordered_set"
+            | "unordered_multiset"
+            | "map"
+            | "multimap"
+            | "unordered_map"
+            | "unordered_multimap"
+            | "initializer_list"
+            | "span"
+            | "valarray"
+            | "flat_set"
+            | "flat_multiset"
+            | "flat_map"
+            | "flat_multimap"
+            | "small_vector"
+            | "SmallVector"
+            | "QVector"
+            | "QList"
+            | "QSet"
+            | "QMap"
+            | "QHash"
+    )
+}
+
+fn is_known_scalar_typedef(raw_name: &str) -> bool {
+    let base = raw_name.rsplit("::").next().unwrap_or(raw_name).trim();
+    matches!(
+        base,
+        "bool"
+            | "byte"
+            | "size_t"
+            | "ssize_t"
+            | "ptrdiff_t"
+            | "intptr_t"
+            | "uintptr_t"
+            | "intmax_t"
+            | "uintmax_t"
+            | "int8_t"
+            | "uint8_t"
+            | "int16_t"
+            | "uint16_t"
+            | "int32_t"
+            | "uint32_t"
+            | "int64_t"
+            | "uint64_t"
+            | "int_least8_t"
+            | "uint_least8_t"
+            | "int_least16_t"
+            | "uint_least16_t"
+            | "int_least32_t"
+            | "uint_least32_t"
+            | "int_least64_t"
+            | "uint_least64_t"
+            | "int_fast8_t"
+            | "uint_fast8_t"
+            | "int_fast16_t"
+            | "uint_fast16_t"
+            | "int_fast32_t"
+            | "uint_fast32_t"
+            | "int_fast64_t"
+            | "uint_fast64_t"
+            | "wchar_t"
+            | "wint_t"
+            | "char8_t"
+            | "char16_t"
+            | "char32_t"
+            | "float_t"
+            | "double_t"
+            | "time_t"
+            | "off_t"
+            | "pid_t"
+            | "uid_t"
+            | "gid_t"
+            | "mode_t"
+    )
+}
+
+fn declarator_is_array_or_pointer_or_fn(node: Node) -> bool {
+    match node.kind() {
+        "array_declarator"
+        | "pointer_declarator"
+        | "function_declarator"
+        | "abstract_array_declarator"
+        | "abstract_pointer_declarator"
+        | "abstract_function_declarator" => true,
+        "parenthesized_declarator" | "reference_declarator" | "attributed_declarator" | "init_declarator" => {
+            for ch in node.children(&mut node.walk()) {
+                if matches!(ch.kind(), "=" | "initializer_list" | "argument_list") {
+                    break;
+                }
+                if declarator_is_array_or_pointer_or_fn(ch) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn declarator_extract_ident<'a>(node: Node<'a>, src: &'a str) -> Option<&'a str> {
+    match node.kind() {
+        "identifier" | "field_identifier" | "type_identifier" => {
+            node.utf8_text(src.as_bytes()).ok().map(str::trim)
+        }
+        "qualified_identifier" => node
+            .utf8_text(src.as_bytes())
+            .ok()
+            .map(|s| s.rsplit("::").next().unwrap_or(s).trim()),
+        "array_declarator"
+        | "pointer_declarator"
+        | "reference_declarator"
+        | "parenthesized_declarator"
+        | "attributed_declarator"
+        | "init_declarator"
+        | "function_declarator" => {
+            for ch in node.children(&mut node.walk()) {
+                if matches!(ch.kind(), "=" | "[" | "initializer_list" | "parameter_list" | "argument_list") {
+                    break;
+                }
+                if let Some(id) = declarator_extract_ident(ch, src) {
+                    return Some(id);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn is_declarator_like_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "array_declarator"
+            | "pointer_declarator"
+            | "reference_declarator"
+            | "parenthesized_declarator"
+            | "attributed_declarator"
+            | "init_declarator"
+            | "function_declarator"
+    )
+}
+
+fn node_defines_collection_or_array_alias(ch: Node, target: &str, src: &str) -> bool {
+    match ch.kind() {
+        "type_definition" => {
+            let mut has_collection_tmpl = false;
+            let mut matched_target = false;
+            let mut target_is_arr_or_ptr = false;
+            let mut seen_type_spec = false;
+            for sub in ch.children(&mut ch.walk()) {
+                let g = sub.kind();
+                if g == "template_type" {
+                    let raw = sub.utf8_text(src.as_bytes()).unwrap_or("");
+                    if is_collection_template_name(raw) {
+                        has_collection_tmpl = true;
+                    }
+                    seen_type_spec = true;
+                } else if matches!(
+                    g,
+                    "primitive_type"
+                        | "sized_type_specifier"
+                        | "struct_specifier"
+                        | "union_specifier"
+                        | "class_specifier"
+                        | "enum_specifier"
+                ) {
+                    seen_type_spec = true;
+                } else if g == "type_identifier" && !seen_type_spec {
+                    let raw = sub.utf8_text(src.as_bytes()).unwrap_or("");
+                    if is_collection_template_name(raw) || is_known_scalar_typedef(raw) {
+                        has_collection_tmpl = true;
+                    }
+                    seen_type_spec = true;
+                } else if is_declarator_like_kind(g) {
+                    if declarator_extract_ident(sub, src) == Some(target) {
+                        matched_target = true;
+                        if declarator_is_array_or_pointer_or_fn(sub) {
+                            target_is_arr_or_ptr = true;
+                        }
+                    }
+                }
+            }
+            matched_target && (target_is_arr_or_ptr || has_collection_tmpl)
+        }
+        "alias_declaration" => {
+            let mut name_matches = false;
+            for sub in ch.children(&mut ch.walk()) {
+                if sub.kind() == "type_identifier" {
+                    if sub.utf8_text(src.as_bytes()).unwrap_or("").trim() == target {
+                        name_matches = true;
+                    }
+                } else if name_matches && sub.kind() == "type_descriptor" {
+                    let (is_custom, _) = extract_type_info_from_decl_or_literal(sub, src);
+                    return !is_custom;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_same_file_collection_or_array_alias(anchor: Node, alias_name: &str, src: &str) -> bool {
+    let target = alias_name.rsplit("::").next().unwrap_or(alias_name).trim();
+    if target.is_empty() {
+        return false;
+    }
+    let mut cur = anchor.parent();
+    while let Some(sc) = cur {
+        if matches!(
+            sc.kind(),
+            "compound_statement" | "declaration_list" | "field_declaration_list" | "translation_unit"
+        ) {
+            for ch in sc.children(&mut sc.walk()) {
+                if node_defines_collection_or_array_alias(ch, target, src) {
+                    return true;
+                }
+            }
+        }
+        cur = sc.parent();
+    }
+    false
+}
+
+fn extract_type_info_from_decl_or_literal<'a>(node: Node<'a>, src: &'a str) -> (bool, Option<&'a str>) {
+    let ng = node.kind();
+    if ng == "type_descriptor" {
+        for ch in node.children(&mut node.walk()) {
+            if declarator_is_array_or_pointer_or_fn(ch) {
+                return (false, None);
+            }
+        }
+    }
+    let is_compound_lit = ng == "compound_literal_expression";
+    for ch in node.children(&mut node.walk()) {
+        let g = ch.kind();
+        if matches!(g, "init_declarator" | "=" | "initializer_list")
+            || (!is_compound_lit && g == "(")
+        {
+            break;
+        }
+        match g {
+            "type_descriptor" => return extract_type_info_from_decl_or_literal(ch, src),
+            "template_type" => {
+                let raw = ch.utf8_text(src.as_bytes()).unwrap_or("");
+                let before_angle = raw.split('<').next().unwrap_or(raw).trim();
+                if is_collection_template_name(before_angle) {
+                    return (false, None);
+                }
+                let base = before_angle.rsplit("::").next().unwrap_or(before_angle).trim();
+                return (true, if base.is_empty() { None } else { Some(base) });
+            }
+            "struct_specifier" | "union_specifier" | "class_specifier" => {
+                let mut t_name = None;
+                for sub in ch.children(&mut ch.walk()) {
+                    if sub.kind() == "type_identifier" {
+                        t_name = sub.utf8_text(src.as_bytes()).ok().map(str::trim);
+                        break;
+                    }
+                }
+                return (true, t_name);
+            }
+            "type_identifier" => {
+                let t_name = ch.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                if t_name.is_empty()
+                    || is_collection_template_name(t_name)
+                    || is_known_scalar_typedef(t_name)
+                    || is_same_file_collection_or_array_alias(node, t_name, src)
+                {
+                    return (false, None);
+                }
+                return (true, Some(t_name));
+            }
+            "qualified_identifier" => {
+                for sub in ch.children(&mut ch.walk()) {
+                    if sub.kind() == "template_type" {
+                        let raw = sub.utf8_text(src.as_bytes()).unwrap_or("");
+                        let before_angle = raw.split('<').next().unwrap_or(raw).trim();
+                        if is_collection_template_name(before_angle) {
+                            return (false, None);
+                        }
+                        let base = before_angle.rsplit("::").next().unwrap_or(before_angle).trim();
+                        return (true, if base.is_empty() { None } else { Some(base) });
+                    }
+                }
+                let raw = ch.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                let base = raw.rsplit("::").next().unwrap_or(raw).trim();
+                if base.is_empty()
+                    || is_collection_template_name(base)
+                    || is_known_scalar_typedef(base)
+                    || is_same_file_collection_or_array_alias(node, base, src)
+                {
+                    return (false, None);
+                }
+                return (true, Some(base));
+            }
+            "primitive_type" | "sized_type_specifier" | "enum_specifier" | "placeholder_type_specifier" => {
+                return (false, None);
+            }
+            _ => {}
+        }
+    }
+    (false, None)
+}
+
+fn find_record_field_list_in_node<'a>(ch: Node<'a>, target_name: &str, src: &'a str) -> Option<Node<'a>> {
+    let g = ch.kind();
+    if matches!(g, "struct_specifier" | "union_specifier" | "class_specifier") {
+        let mut name_ok = false;
+        let mut flist = None;
+        for sub in ch.children(&mut ch.walk()) {
+            if sub.kind() == "type_identifier"
+                && sub.utf8_text(src.as_bytes()).unwrap_or("").trim() == target_name
+            {
+                name_ok = true;
+            } else if sub.kind() == "field_declaration_list" {
+                flist = Some(sub);
+            }
+        }
+        if name_ok {
+            return flist;
+        }
+        return None;
+    }
+    if g == "declaration" {
+        for sub in ch.children(&mut ch.walk()) {
+            if let Some(fl) = find_record_field_list_in_node(sub, target_name, src) {
+                return Some(fl);
+            }
+        }
+    } else if g == "type_definition" {
+        let mut anon_flist = None;
+        let mut alias_matches = false;
+        for sub in ch.children(&mut ch.walk()) {
+            let sg = sub.kind();
+            if matches!(sg, "struct_specifier" | "union_specifier" | "class_specifier") {
+                if let Some(fl) = find_record_field_list_in_node(sub, target_name, src) {
+                    return Some(fl);
+                }
+                for s2 in sub.children(&mut sub.walk()) {
+                    if s2.kind() == "field_declaration_list" {
+                        anon_flist = Some(s2);
+                    }
+                }
+            } else if sg == "type_identifier"
+                && sub.utf8_text(src.as_bytes()).unwrap_or("").trim() == target_name
+            {
+                alias_matches = true;
+            }
+        }
+        if alias_matches {
+            return anon_flist;
+        }
+    } else if g == "template_declaration" {
+        for sub in ch.children(&mut ch.walk()) {
+            if let Some(fl) = find_record_field_list_in_node(sub, target_name, src) {
+                return Some(fl);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_struct_field_kind<'a>(
+    anchor: Node<'a>,
+    struct_name: &str,
+    field_name: Option<&str>,
+    positional_idx: usize,
+    src: &'a str,
+) -> (bool, Option<&'a str>) {
+    let mut flist_opt = None;
+    let mut cur = anchor.parent();
+    'outer: while let Some(sc) = cur {
+        if matches!(
+            sc.kind(),
+            "compound_statement" | "declaration_list" | "field_declaration_list" | "translation_unit"
+        ) {
+            for ch in sc.children(&mut sc.walk()) {
+                if let Some(fl) = find_record_field_list_in_node(ch, struct_name, src) {
+                    flist_opt = Some(fl);
+                    break 'outer;
+                }
+            }
+        }
+        cur = sc.parent();
+    }
+    let Some(flist) = flist_opt else {
+        return (false, None);
+    };
+
+    let mut pos_counter = 0usize;
+    'fields: for fdecl in flist.children(&mut flist.walk()) {
+        if fdecl.kind() != "field_declaration" {
+            continue;
+        }
+        let mut seen_type = false;
+        for sub in fdecl.children(&mut fdecl.walk()) {
+            let sg = sub.kind();
+            if sg == "storage_class_specifier" && sub.utf8_text(src.as_bytes()).unwrap_or("") == "static" {
+                continue 'fields;
+            }
+            if matches!(
+                sg,
+                "primitive_type"
+                    | "sized_type_specifier"
+                    | "struct_specifier"
+                    | "union_specifier"
+                    | "class_specifier"
+                    | "enum_specifier"
+                    | "template_type"
+                    | "type_identifier"
+                    | "qualified_identifier"
+            ) && !seen_type
+            {
+                seen_type = true;
+                continue;
+            }
+            if sg == "function_declarator" {
+                continue;
+            }
+            if matches!(sg, "=" | "initializer_list" | ";" | "bitfield_clause") {
+                continue;
+            }
+            if is_declarator_like_kind(sg) {
+                let matched = match field_name {
+                    Some(target_f) => declarator_extract_ident(sub, src) == Some(target_f),
+                    None => pos_counter == positional_idx,
+                };
+                pos_counter += 1;
+                if matched {
+                    if declarator_is_array_or_pointer_or_fn(sub) {
+                        return (true, None);
+                    }
+                    let (is_custom, sub_t) = extract_type_info_from_decl_or_literal(fdecl, src);
+                    return (!is_custom, sub_t);
+                }
+            }
+        }
+    }
+    (false, None)
+}
+
+fn is_lhs_var_declared_as_collection(assign_node: Node, src: &str) -> bool {
+    let Some(lhs) = assign_node.child(0) else {
+        return false;
+    };
+    let target_var = match lhs.kind() {
+        "identifier" | "field_identifier" => lhs.utf8_text(src.as_bytes()).unwrap_or("").trim(),
+        "field_expression" => {
+            let mut fid = "";
+            for sub in lhs.children(&mut lhs.walk()) {
+                if matches!(sub.kind(), "field_identifier" | "identifier") {
+                    fid = sub.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                }
+            }
+            fid
+        }
+        _ => return false,
+    };
+    if target_var.is_empty() {
+        return false;
+    }
+
+    let mut cur = assign_node.parent();
+    while let Some(sc) = cur {
+        let sg = sc.kind();
+        if matches!(
+            sg,
+            "compound_statement" | "declaration_list" | "field_declaration_list" | "translation_unit"
+        ) {
+            for ch in sc.children(&mut sc.walk()) {
+                if matches!(ch.kind(), "declaration" | "field_declaration") {
+                    let mut seen_type = false;
+                    for sub in ch.children(&mut ch.walk()) {
+                        let sub_g = sub.kind();
+                        if !seen_type
+                            && matches!(
+                                sub_g,
+                                "primitive_type"
+                                    | "sized_type_specifier"
+                                    | "struct_specifier"
+                                    | "union_specifier"
+                                    | "class_specifier"
+                                    | "enum_specifier"
+                                    | "template_type"
+                                    | "type_identifier"
+                                    | "qualified_identifier"
+                                    | "placeholder_type_specifier"
+                            )
+                        {
+                            seen_type = true;
+                            continue;
+                        }
+                        if is_declarator_like_kind(sub_g)
+                            && declarator_extract_ident(sub, src) == Some(target_var)
+                        {
+                            if declarator_is_array_or_pointer_or_fn(sub) {
+                                return true;
+                            }
+                            let (is_custom, _) = extract_type_info_from_decl_or_literal(ch, src);
+                            return !is_custom;
+                        }
+                    }
+                }
+            }
+        } else if sg == "function_definition" {
+            for ch in sc.children(&mut sc.walk()) {
+                if ch.kind() == "function_declarator" {
+                    for sub in ch.children(&mut ch.walk()) {
+                        if sub.kind() == "parameter_list" {
+                            for p in sub.children(&mut sub.walk()) {
+                                if p.kind() == "parameter_declaration" {
+                                    let mut seen_type = false;
+                                    for ps in p.children(&mut p.walk()) {
+                                        let pg = ps.kind();
+                                        if !seen_type
+                                            && matches!(
+                                                pg,
+                                                "primitive_type"
+                                                    | "sized_type_specifier"
+                                                    | "struct_specifier"
+                                                    | "union_specifier"
+                                                    | "class_specifier"
+                                                    | "enum_specifier"
+                                                    | "template_type"
+                                                    | "type_identifier"
+                                                    | "qualified_identifier"
+                                            )
+                                        {
+                                            seen_type = true;
+                                            continue;
+                                        }
+                                        if is_declarator_like_kind(pg)
+                                            && declarator_extract_ident(ps, src) == Some(target_var)
+                                        {
+                                            let (is_custom, _) = extract_type_info_from_decl_or_literal(p, src);
+                                            return !is_custom;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cur = sc.parent();
+    }
+    false
+}
+
+fn should_split_struct_initializer_fields<'a, L: AstLang>(
+    root: Node<'a>,
+    src: &'a str,
+) -> (bool, Option<&'a str>) {
+    let mut item_count = 0usize;
+    let mut has_subscript_designator = false;
+    let mut has_field_designator = false;
+
+    for ch in root.children(&mut root.walk()) {
+        let g = ch.kind();
+        if matches!(g, "{" | "}" | "," | "comment") {
+            continue;
+        }
+        item_count += 1;
+        if g == "initializer_pair" {
+            for sub in ch.children(&mut ch.walk()) {
+                match sub.kind() {
+                    "subscript_designator" => has_subscript_designator = true,
+                    "field_designator" | ":" => has_field_designator = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if has_subscript_designator || item_count < 2 {
+        return (false, None);
+    }
+
+    let Some(parent) = root.parent() else {
+        return (false, None);
+    };
+
+    match parent.kind() {
+        "init_declarator" => {
+            if let Some(first_decl) = parent.child(0) {
+                if declarator_is_array_or_pointer_or_fn(first_decl) {
+                    return (false, None);
+                }
+            }
+            let Some(decl) = parent.parent() else {
+                return (false, None);
+            };
+            extract_type_info_from_decl_or_literal(decl, src)
+        }
+        "field_declaration" => {
+            let mut seen_type = false;
+            for ch in parent.children(&mut parent.walk()) {
+                let g = ch.kind();
+                if matches!(g, "=" | "initializer_list") {
+                    break;
+                }
+                if !seen_type
+                    && matches!(
+                        g,
+                        "primitive_type"
+                            | "sized_type_specifier"
+                            | "struct_specifier"
+                            | "union_specifier"
+                            | "class_specifier"
+                            | "enum_specifier"
+                            | "template_type"
+                            | "type_identifier"
+                            | "qualified_identifier"
+                            | "placeholder_type_specifier"
+                    )
+                {
+                    seen_type = true;
+                    continue;
+                }
+                if declarator_is_array_or_pointer_or_fn(ch) {
+                    return (false, None);
+                }
+            }
+            extract_type_info_from_decl_or_literal(parent, src)
+        }
+        "compound_literal_expression" => {
+            let (is_custom, t_name) = extract_type_info_from_decl_or_literal(parent, src);
+            if !is_custom {
+                return (false, None);
+            }
+            let Some(gp) = parent.parent() else {
+                return (false, None);
+            };
+            match gp.kind() {
+                "init_declarator" => {
+                    if let Some(first_decl) = gp.child(0) {
+                        if declarator_is_array_or_pointer_or_fn(first_decl) {
+                            return (false, None);
+                        }
+                    }
+                    (true, t_name)
+                }
+                "field_declaration" => {
+                    for ch in gp.children(&mut gp.walk()) {
+                        if matches!(ch.kind(), "=" | "compound_literal_expression") {
+                            break;
+                        }
+                        if declarator_is_array_or_pointer_or_fn(ch) {
+                            return (false, None);
+                        }
+                    }
+                    (true, t_name)
+                }
+                "assignment_expression" => {
+                    if parent.prev_sibling().is_some() {
+                        (true, t_name)
+                    } else {
+                        (false, None)
+                    }
+                }
+                "initializer_pair" => {
+                    if let Some(outer_list) = gp.parent() {
+                        if outer_list.kind() == "initializer_list" {
+                            let (outer_splits, _) = should_split_struct_initializer_fields::<L>(outer_list, src);
+                            if outer_splits {
+                                return (true, t_name);
+                            }
+                        }
+                    }
+                    (false, None)
+                }
+                "initializer_list" => {
+                    let (outer_splits, _) = should_split_struct_initializer_fields::<L>(gp, src);
+                    if outer_splits {
+                        (true, t_name)
+                    } else {
+                        (false, None)
+                    }
+                }
+                _ => (false, None),
+            }
+        }
+        "assignment_expression" => {
+            if root.prev_sibling().is_none() {
+                return (false, None);
+            }
+            if has_field_designator {
+                return (true, None);
+            }
+            if is_lhs_var_declared_as_collection(parent, src) {
+                return (false, None);
+            }
+            (true, None)
+        }
+        "initializer_pair" => {
+            let mut field_name: Option<&str> = None;
+            for ch in parent.children(&mut parent.walk()) {
+                match ch.kind() {
+                    "subscript_designator" => return (false, None),
+                    "field_designator" => {
+                        for sub in ch.children(&mut ch.walk()) {
+                            if matches!(sub.kind(), "field_identifier" | "identifier") {
+                                field_name = sub.utf8_text(src.as_bytes()).ok().map(str::trim);
+                            }
+                        }
+                    }
+                    "identifier" if field_name.is_none() && ch.next_sibling().map(|n| n.kind()) == Some(":") => {
+                        field_name = ch.utf8_text(src.as_bytes()).ok().map(str::trim);
+                    }
+                    _ => {}
+                }
+            }
+            let Some(outer_list) = parent.parent() else {
+                return (false, None);
+            };
+            if outer_list.kind() != "initializer_list" {
+                return (false, None);
+            }
+            let (outer_splits, outer_type) = should_split_struct_initializer_fields::<L>(outer_list, src);
+            if !outer_splits {
+                return (false, None);
+            }
+            if has_field_designator {
+                let sub_t = outer_type.and_then(|s_name| resolve_struct_field_kind(outer_list, s_name, field_name, 0, src).1);
+                return (true, sub_t);
+            }
+            if let Some(s_name) = outer_type {
+                let (is_coll_field, sub_t) = resolve_struct_field_kind(outer_list, s_name, field_name, 0, src);
+                if is_coll_field {
+                    return (false, None);
+                }
+                return (true, sub_t);
+            }
+            (true, None)
+        }
+        "initializer_list" => {
+            let (outer_splits, outer_type) = should_split_struct_initializer_fields::<L>(parent, src);
+            if !outer_splits {
+                return (false, None);
+            }
+            let mut pos_idx = 0usize;
+            for sib in parent.children(&mut parent.walk()) {
+                if sib.id() == root.id() {
+                    break;
+                }
+                if !matches!(sib.grammar_name(), "{" | "}" | "," | "comment") {
+                    pos_idx += 1;
+                }
+            }
+            if has_field_designator {
+                let sub_t = outer_type.and_then(|s_name| resolve_struct_field_kind(parent, s_name, None, pos_idx, src).1);
+                return (true, sub_t);
+            }
+            if let Some(s_name) = outer_type {
+                let (is_coll_field, sub_t) = resolve_struct_field_kind(parent, s_name, None, pos_idx, src);
+                if is_coll_field {
+                    return (false, None);
+                }
+                return (true, sub_t);
+            }
+            (true, None)
+        }
+        _ => (false, None),
+    }
+}
+
+fn has_same_line_trailing_comment_next(node: Node, src: &str) -> bool {
+    let Some(next) = node.next_sibling() else {
+        return false;
+    };
+    if next.grammar_name() != "comment" {
+        return false;
+    }
+    let start = node.end_byte().min(src.len());
+    let end = next.start_byte().min(src.len());
+    if start > end || src[start..end].contains('\n') {
+        return false;
+    }
+    !utils::has_code_after_on_line(next.end_byte(), src)
+}
+
 pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let (split_fields, _) = should_split_struct_initializer_fields::<L>(root, src);
     if root.has_error() {
         let raw = root.utf8_text(src.as_bytes()).unwrap_or("");
         if utils::has_embedded_preproc_directive(raw) {
-            return utils::format_preproc_initializer_list(raw);
+            return utils::format_preproc_initializer_list_mode(raw, split_fields);
         }
     }
-    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + 4);
-    let mut has_newline = false;
+    let mut result = String::with_capacity(root.end_byte().saturating_sub(root.start_byte()) + if split_fields { 32 } else { 4 });
+    let mut has_newline = split_fields;
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "identifier" => {
@@ -4953,8 +5752,21 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
-                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
-                has_newline = result.contains('\n');
+                if split_fields && result.ends_with("\n\t") && !comment.contains('\n') && utils::has_code_after_on_line(node.end_byte(), src) {
+                    let clean_trim = comment
+                        .trim_start_matches(utils::COMMENT_OFFSET_SENTINEL)
+                        .trim_start_matches(utils::COMMENT_COL0_SENTINEL)
+                        .trim_start();
+                    if !clean_trim.starts_with("//") {
+                        result += clean_trim;
+                        result.push(' ');
+                    } else {
+                        utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                    }
+                } else {
+                    utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                }
+                has_newline = has_newline || result.contains('\n');
             },
             "initializer_list" => {
                 let initializer_list = handle_initializer_list(ctx, node, src);
@@ -5100,7 +5912,12 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "true" => result += "true",
             "false" => result += "false",
             "this" => result += "this",
-            "{" => result += "{",
+            "{" => {
+                result += "{";
+                if split_fields && !has_same_line_trailing_comment_next(node, src) {
+                    result += "\n\t";
+                }
+            },
             "}" => {
                 if has_newline {
                     while result.ends_with(' ') || result.ends_with('\t') {
@@ -5112,7 +5929,21 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 }
                 result += "}";
             },
-            "," => result += ", ",
+            "," => {
+                if split_fields {
+                    let is_trailing_comma = node
+                        .next_sibling()
+                        .map(|n| n.grammar_name() == "}")
+                        .unwrap_or(false);
+                    if is_trailing_comma || has_same_line_trailing_comment_next(node, src) {
+                        result += ",";
+                    } else {
+                        result += ",\n\t";
+                    }
+                } else {
+                    result += ", ";
+                }
+            },
             _ => println!("You shouldn't be here (cpp initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
         }
     }

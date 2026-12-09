@@ -667,6 +667,36 @@ fn update_preproc_init_brace_stack(s: &str, stack: &mut Vec<bool>) {
 }
 
 pub fn format_preproc_initializer_list(raw: &str) -> String {
+    format_preproc_initializer_list_mode(raw, false)
+}
+
+fn push_preproc_init_segment(
+    out: &mut Vec<String>,
+    indent_tabs: usize,
+    seg: &str,
+    split_fields: bool,
+) {
+    let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(seg.to_string()), ',');
+    let trimmed_clean = cleaned.trim_end();
+    if split_fields && indent_tabs >= 1 {
+        let (o, c) = count_unquoted_braces(trimmed_clean);
+        if o == 0 && c == 0 && trimmed_clean.contains(',') {
+            let had_trailing_comma = trimmed_clean.ends_with(',');
+            let slices = split_top_level_args_slices(trimmed_clean);
+            if slices.len() >= 2 {
+                let indent = "\t".repeat(indent_tabs);
+                for (k, item) in slices.iter().enumerate() {
+                    let comma = if k + 1 < slices.len() || had_trailing_comma { "," } else { "" };
+                    out.push(format!("{}{}{}", indent, item, comma));
+                }
+                return;
+            }
+        }
+    }
+    out.push(format!("{}{}", "\t".repeat(indent_tabs), trimmed_clean));
+}
+
+pub fn format_preproc_initializer_list_mode(raw: &str, split_fields: bool) -> String {
     let mut out = Vec::<String>::new();
     let mut brace_stack = Vec::<bool>::new();
     let mut in_block_comment = false;
@@ -705,8 +735,7 @@ pub fn format_preproc_initializer_list(raw: &str) -> String {
             brace_stack.push(true);
             let rest = trimmed[1..].trim();
             if !rest.is_empty() {
-                let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(rest.to_string()), ',');
-                out.push(format!("{}{}", "\t".repeat(brace_stack.len()), cleaned.trim_end()));
+                push_preproc_init_segment(&mut out, brace_stack.len(), rest, split_fields);
                 update_preproc_init_brace_stack(rest, &mut brace_stack);
             }
             continue;
@@ -715,8 +744,7 @@ pub fn format_preproc_initializer_list(raw: &str) -> String {
         if idx + 1 == src_lines.len() && cur.ends_with('}') && cur.len() > 1 && !cur.starts_with('{') {
             let before = cur[..cur.len() - 1].trim();
             if !before.is_empty() {
-                let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(before.to_string()), ',');
-                out.push(format!("{}{}", "\t".repeat(brace_stack.len()), cleaned.trim_end()));
+                push_preproc_init_segment(&mut out, brace_stack.len(), before, split_fields);
                 update_preproc_init_brace_stack(before, &mut brace_stack);
             }
             brace_stack.pop();
@@ -729,8 +757,7 @@ pub fn format_preproc_initializer_list(raw: &str) -> String {
             leading_closes += 1;
         }
         let indent_tabs = brace_stack.len();
-        let cleaned = ensure_space_after_char_owned(remove_unnecessary_spaces_owned(cur.to_string()), ',');
-        out.push(format!("{}{}", "\t".repeat(indent_tabs), cleaned.trim_end()));
+        push_preproc_init_segment(&mut out, indent_tabs, cur, split_fields);
         update_preproc_init_brace_stack(&cur[leading_closes..], &mut brace_stack);
     }
     out.join("\n")
@@ -1664,13 +1691,31 @@ fn is_storage_container_header(hdr: &str) -> bool {
         return after_ext.is_empty();
     }
     let rest = skip_leading_template_and_typedef(trimmed);
-    let is_record = rest == "class"
-        || rest.starts_with("class ")
-        || rest == "struct"
-        || rest.starts_with("struct ")
-        || rest == "union"
-        || rest.starts_with("union ");
-    is_record && !has_function_paren_outside_angles(rest)
+    let after_kw = if rest == "class" || rest == "struct" || rest == "union" {
+        return true;
+    } else if let Some(r) = rest.strip_prefix("class ") {
+        Some(r.trim())
+    } else if let Some(r) = rest.strip_prefix("struct ") {
+        Some(r.trim())
+    } else if let Some(r) = rest.strip_prefix("union ") {
+        Some(r.trim())
+    } else {
+        None
+    };
+    let Some(tail) = after_kw else {
+        return false;
+    };
+    if has_function_paren_outside_angles(rest) {
+        return false;
+    }
+    // Distinguish `struct Point` / `struct Point : Base` / `struct Point final` from variable direct-init `struct Point p`
+    if !tail.contains(':') && !tail.contains('<') {
+        let words: Vec<&str> = tail.split_whitespace().collect();
+        if words.len() >= 2 && !matches!(*words.last().unwrap(), "final") && !words[0].starts_with("__attribute__") && !words[0].starts_with("alignas") && !words[0].starts_with("__declspec") {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_function_signature_header(line: &str) -> bool {
@@ -2227,7 +2272,18 @@ fn ensure_blank_line_between_self_contained_blocks(file: &mut String) {
             let diff = opens - closes;
             if in_storage && diff == 1 {
                 let brace_is_standalone = code == "{";
-                let is_var_brace_init = !brace_is_standalone && code.contains('=');
+                let prev_is_var_init = brace_is_standalone && i > 0 && {
+                    let prev_code = strip_trailing_comment(lines[i - 1]).trim();
+                    prev_code.ends_with('=')
+                        || (!prev_code.is_empty()
+                            && !prev_code.contains('(')
+                            && !is_storage_container_header(prev_code)
+                            && {
+                                let r = skip_leading_template_and_typedef(skip_leading_extern_linkage(prev_code));
+                                r != "enum" && !r.starts_with("enum ")
+                            })
+                };
+                let is_var_brace_init = (!brace_is_standalone && code.contains('=')) || prev_is_var_init;
                 if !is_var_brace_init && (brace_is_standalone || is_storage_container_header(code.strip_suffix('{').unwrap_or(code))) {
                     let hdr = mark_blank_before_block_header(
                         &lines,
@@ -5738,11 +5794,27 @@ pub fn remove_pointer_spaces_owned(line: String) -> String {
     remove_pointer_spaces(&line)
 }
 
+fn is_direct_brace_init_prefix(prefix: &str) -> bool {
+    let t = prefix.trim();
+    if t.is_empty() || t.ends_with(';') || t.ends_with('}') || t.ends_with('{') || t.ends_with(':') {
+        return false;
+    }
+    if is_storage_container_header(t) {
+        return false;
+    }
+    let r = skip_leading_template_and_typedef(skip_leading_extern_linkage(t));
+    if r == "enum" || r.starts_with("enum ") {
+        return false;
+    }
+    true
+}
+
 pub fn remove_pointer_spaces(line: &str) -> String {
     if !line.contains(" *") {
         return line.to_string();
     }
     if line.contains('\n') {
+        let mut seen_eq = false;
         let mut out = Vec::<Cow<'_, str>>::new();
         let mut raw_end: Option<String> = None;
         for l in line.split('\n') {
@@ -5762,20 +5834,23 @@ pub fn remove_pointer_spaces(line: &str) -> String {
             if t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
                 out.push(Cow::Borrowed(l));
             } else {
-                out.push(Cow::Owned(remove_pointer_spaces_single(l)));
+                let (formatted, next_eq) = remove_pointer_spaces_single(l, seen_eq);
+                seen_eq = next_eq;
+                out.push(Cow::Owned(formatted));
             }
         }
         return out.join("\n");
     }
-    remove_pointer_spaces_single(line)
+    remove_pointer_spaces_single(line, false).0
 }
 
-fn remove_pointer_spaces_single(line: &str) -> String {
+fn remove_pointer_spaces_single(line: &str, initial_after_eq: bool) -> (String, bool) {
     let chars: Vec<char> = line.chars().collect();
     let mut result = String::with_capacity(line.len());
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
+    let mut seen_eq = initial_after_eq;
     let mut i = 0usize;
 
     while i < chars.len() {
@@ -5828,32 +5903,40 @@ fn remove_pointer_spaces_single(line: &str) -> String {
                 continue;
             }
         }
-        if !in_string && !in_char && i + 1 < chars.len() && i > 0 {
-            // Do not turn binary multiplication `a * b` into `a* b`!
-            // Only attach `*` to left if followed by `*`, `)`, `,`, `>`, `[`, or an identifier when before `=` / inside params.
-            let next_after_star = if i + 2 < chars.len() { Some(chars[i + 2]) } else { None };
-            let is_binary_mult = chars[i + 1] == '*' && next_after_star == Some(' ') && {
-                // Check if there is an `=` before `i`, meaning we are on the RHS initializer expression!
-                result.contains('=')
-            };
-            let prev_w = last_word(&result);
-            let skip = c == ' '
-                && chars[i + 1] == '*'
-                && !is_binary_mult
-                && !is_non_type_keyword(prev_w)
-                && (chars[i - 1].is_alphanumeric()
-                    || chars[i - 1] == '_'
-                    || chars[i - 1] == '*'
-                    || chars[i - 1] == '>');
-            if skip {
-                i += 1;
-                continue;
+        if !in_string && !in_char {
+            if c == '=' {
+                let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+                let next = chars.get(i + 1).copied();
+                if !matches!(prev, Some('=' | '!' | '<' | '>')) && next != Some('=') {
+                    seen_eq = true;
+                }
+            } else if c == '{' && !seen_eq && is_direct_brace_init_prefix(&result) {
+                seen_eq = true;
+            }
+            if i + 1 < chars.len() && i > 0 {
+                // Do not turn binary multiplication `a * b` into `a* b`!
+                // Only attach `*` to left if followed by `*`, `)`, `,`, `>`, `[`, or an identifier when before `=` / inside params.
+                let next_after_star = if i + 2 < chars.len() { Some(chars[i + 2]) } else { None };
+                let is_binary_mult = chars[i + 1] == '*' && next_after_star == Some(' ') && seen_eq;
+                let prev_w = last_word(&result);
+                let skip = c == ' '
+                    && chars[i + 1] == '*'
+                    && !is_binary_mult
+                    && !is_non_type_keyword(prev_w)
+                    && (chars[i - 1].is_alphanumeric()
+                        || chars[i - 1] == '_'
+                        || chars[i - 1] == '*'
+                        || chars[i - 1] == '>');
+                if skip {
+                    i += 1;
+                    continue;
+                }
             }
         }
         result.push(c);
         i += 1;
     }
-    return result;
+    (result, seen_eq)
 }
 
 pub fn switch_pointer_spaces(line: &str) -> String {
@@ -5968,6 +6051,8 @@ fn remove_reference_spaces_single(line: &str, initial_after_eq: bool) -> (String
                 if !matches!(prev, Some('=' | '!' | '<' | '>')) && next != Some('=') {
                     seen_eq = true;
                 }
+            } else if c == '{' && !seen_eq && is_direct_brace_init_prefix(&result) {
+                seen_eq = true;
             }
             if i + 1 < chars.len() && i > 0 {
                 let after_eq = seen_eq;
@@ -6121,7 +6206,7 @@ pub fn remove_unnecessary_spaces(line: &str) -> String {
                     }
                 }
             } else if idx > 0 {
-                let tabs = sub.chars().filter(|&c| c == '\t').count().max(1);
+                let tabs = sub.bytes().take_while(|&b| b == b'\t').count().max(1);
                 let cleaned = remove_unnecessary_spaces_single(sub.trim_start());
                 if cleaned.is_empty() {
                     continue;
