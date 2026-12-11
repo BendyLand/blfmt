@@ -2,6 +2,8 @@ use std::io::Read;
 
 use crate::utils;
 
+pub const DEFAULT_C_MAX_WIDTH: usize = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxtOpts {
     pub columns: usize,
@@ -24,6 +26,10 @@ pub fn parse_c_style_value(val: &str) -> Option<utils::Style> {
         "stroustrup" => Some(utils::Style::Stroustrup),
         _ => None,
     }
+}
+
+pub fn parse_max_width_value(val: &str) -> Option<usize> {
+    val.trim().parse::<usize>().ok().filter(|&n| n > 0)
 }
 
 pub fn read_stdin_text() -> String {

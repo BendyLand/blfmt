@@ -1,7 +1,7 @@
 use crate::{group, options, utils, c_format, cpp_format, txt_format, c_ast, cpp_ast};
 use std::fs;
 
-pub fn format_c_file(path: &str, style: utils::Style, write_arg: bool, text: String) {
+pub fn format_c_file(path: &str, style: utils::Style, max_width: usize, write_arg: bool, text: String) {
     let contents = if !text.is_empty() {
         text
     } else {
@@ -12,12 +12,12 @@ pub fn format_c_file(path: &str, style: utils::Style, write_arg: bool, text: Str
         return;
     }
     let ast = c_format::parse_existing_c_file(&contents);
-    let result = c_ast::traverse_c_ast(&ast, &contents, style);
+    let result = c_ast::traverse_c_ast_with_width(&ast, &contents, style, max_width);
     if write_arg { utils::write_results(path, &result); }
     else { utils::print_results(&result); }
 }
 
-pub fn format_cpp_file(path: &str, style: utils::Style, write_arg: bool, text: String) {
+pub fn format_cpp_file(path: &str, style: utils::Style, max_width: usize, write_arg: bool, text: String) {
     let contents = if !text.is_empty() {
         text
     } else {
@@ -28,7 +28,7 @@ pub fn format_cpp_file(path: &str, style: utils::Style, write_arg: bool, text: S
         return;
     }
     let ast = cpp_format::parse_existing_cpp_file(&contents);
-    let result = cpp_ast::traverse_cpp_ast(&ast, &contents, style);
+    let result = cpp_ast::traverse_cpp_ast_with_width(&ast, &contents, style, max_width);
     if write_arg { utils::write_results(path, &result); }
     else { utils::print_results(&result); }
 }

@@ -1451,6 +1451,10 @@ fn format_to_stroustrup(file: &mut String) {
 }
 
 pub fn tidy_up_loose_ends(file: &mut String, style: Style) {
+    tidy_up_loose_ends_with_width(file, style, options::DEFAULT_C_MAX_WIDTH);
+}
+
+pub fn tidy_up_loose_ends_with_width(file: &mut String, style: Style, max_width: usize) {
     let ensured: Option<String> = {
         let mut out = Vec::with_capacity(file.bytes().filter(|&b| b == b'\n').count() + 1);
         let mut any_changed = file.contains('\r');
@@ -1498,8 +1502,8 @@ pub fn tidy_up_loose_ends(file: &mut String, style: Style) {
     join_single_line_constructs(file, style);
     ensure_blank_line_between_self_contained_blocks(file);
     ensure_no_consecutive_blank_lines(file);
-    format_long_lines(file, 100, style);
-    align_multiline_define_backslashes(file, 100);
+    format_long_lines(file, max_width, style);
+    align_multiline_define_backslashes(file, max_width);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4403,6 +4407,7 @@ fn find_braceless_ctrl_header_split(chars: &[char]) -> Option<usize> {
         return None;
     }
 
+    let is_macro_loop = w1 != "else" && w1 != "if" && w1 != "for" && w1 != "while" && w1.contains("for_each");
     if w1 == "else" {
         let after_else = pos;
         while pos < n && chars[pos].is_whitespace() {
@@ -4414,7 +4419,7 @@ fn find_braceless_ctrl_header_split(chars: &[char]) -> Option<usize> {
             return Some(after_else);
         }
         pos = pos2;
-    } else if w1 != "if" && w1 != "for" && w1 != "while" {
+    } else if w1 != "if" && w1 != "for" && w1 != "while" && !is_macro_loop {
         return None;
     }
 
@@ -4479,6 +4484,17 @@ fn find_braceless_ctrl_header_split(chars: &[char]) -> Option<usize> {
             } else if c == ')' {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
+                    if is_macro_loop {
+                        let mut b_idx = k + 1;
+                        while b_idx < n && chars[b_idx].is_whitespace() {
+                            b_idx += 1;
+                        }
+                        let starts_stmt = b_idx < n
+                            && (chars[b_idx].is_ascii_alphabetic() || chars[b_idx] == '_');
+                        if !starts_stmt {
+                            return None;
+                        }
+                    }
                     return Some(k + 1);
                 }
             }
@@ -4488,12 +4504,131 @@ fn find_braceless_ctrl_header_split(chars: &[char]) -> Option<usize> {
     None
 }
 
+fn try_expand_braceless_do_while(
+    line: &str,
+    target_len: usize,
+    rec_depth: usize,
+    style: Style,
+) -> Option<Vec<String>> {
+    let code_only = strip_trailing_comment(line);
+    let code_part = code_only.trim_end();
+    let trailing_comment = &line[code_part.len()..];
+    let trimmed = code_part.trim_start();
+    let rest = trimmed
+        .strip_prefix("do ")
+        .or_else(|| trimmed.strip_prefix("do\t"))?
+        .trim_start();
+    if rest.is_empty() || rest.starts_with('{') || rest.starts_with(';') {
+        return None;
+    }
+
+    let chars: Vec<char> = rest.chars().collect();
+    let n = chars.len();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut semi_idx: Option<usize> = None;
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' && (in_string || in_char) {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if c == '"' && !in_char {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if c == '\'' && !in_string {
+            in_char = !in_char;
+            i += 1;
+            continue;
+        }
+        if !in_string && !in_char {
+            if i + 1 < n && c == '/' && chars[i + 1] == '*' {
+                i += 2;
+                while i + 1 < n {
+                    if chars[i] == '*' && chars[i + 1] == '/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ';' if depth == 0 => {
+                    semi_idx = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+
+    let s_idx = semi_idx?;
+    let body: String = chars[..=s_idx].iter().collect();
+    let body = body.trim();
+    let after_semi: String = chars[s_idx + 1..].iter().collect();
+    let after_semi = after_semi.trim();
+    if body.is_empty()
+        || !(after_semi.starts_with("while ")
+            || after_semi.starts_with("while(")
+            || after_semi.starts_with("while\t"))
+    {
+        return None;
+    }
+
+    let base_tabs = line.chars().take_while(|&c| c == '\t').count();
+    let base_indent = "\t".repeat(base_tabs);
+    let mut out = Vec::<String>::new();
+    if matches!(style, Style::Allman) {
+        out.push(format!("{}do", base_indent));
+        out.push(format!("{}{{", base_indent));
+    } else {
+        out.push(format!("{}do {{", base_indent));
+    }
+
+    let body_line = format!("{}\t{}", base_indent, body);
+    if rec_depth < 4 && display_width(strip_trailing_comment(&body_line)) > target_len {
+        out.extend(wrap_single_long_line_style(&body_line, target_len, rec_depth + 1, style));
+    } else {
+        out.push(body_line);
+    }
+
+    let close_line = format!("{}}} {}{}", base_indent, after_semi, trailing_comment);
+    if rec_depth < 4 && display_width(strip_trailing_comment(&close_line)) > target_len {
+        let mut close_wrapped = wrap_single_long_line_style(&close_line, target_len, rec_depth + 1, style);
+        if rec_depth == 0 {
+            align_trailing_logical_ops(&mut close_wrapped, target_len);
+        }
+        out.extend(close_wrapped);
+    } else {
+        out.push(close_line);
+    }
+    Some(out)
+}
+
 fn try_expand_braceless_control_flow(
     line: &str,
     target_len: usize,
     rec_depth: usize,
     style: Style,
 ) -> Option<Vec<String>> {
+    if let Some(do_lines) = try_expand_braceless_do_while(line, target_len, rec_depth, style) {
+        return Some(do_lines);
+    }
     let code_only = strip_trailing_comment(line);
     let code_part = code_only.trim_end();
     let trailing_comment = &line[code_part.len()..];
@@ -6498,6 +6633,7 @@ FLAGS:
     -  or --stdin <file-ext> (or --stdin=<file-ext>)
 (C/C++ only):
     -s or --style allman|knr|stroustrup(default) (or -s=..., --style=...)
+    -m or --max-width <columns> (default: 100; or -m=..., --max-width=..., --width=...)
 (Txt only):
     -o, --opts, or --options <columns> <spacing> (or --opts=<columns>,<spacing>)
     -t or --titles \"Places\" \"where\" \"you\" \"want\" \"paragraphs\" ...

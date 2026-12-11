@@ -212,6 +212,10 @@ impl ast::AstLang for CppAst {
 }
 
 pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String {
+    traverse_cpp_ast_with_width(ast_tree, src, style, crate::options::DEFAULT_C_MAX_WIDTH)
+}
+
+pub fn traverse_cpp_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style, max_width: usize) -> String {
     let root = ast_tree.root_node();
     let mut result = String::with_capacity(src.len() + src.len() / 8 + 64);
     let mut last_group_kind: &str = "";
@@ -636,7 +640,7 @@ pub fn traverse_cpp_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> Stri
     utils::format_else_lines(&mut result, &style);
     utils::close_empty_curly_brace_blocks(&mut result);
     result = utils::fix_stars(&result);
-    utils::tidy_up_loose_ends(&mut result, style);
+    utils::tidy_up_loose_ends_with_width(&mut result, style, max_width);
     result = result.trim_start().to_string();
     return result;
 }

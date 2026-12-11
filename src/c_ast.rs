@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 use tree_sitter::{Node, Tree};
-use crate::{ast, c_format, utils};
+use crate::{ast, c_format, options, utils};
 
 pub struct CAst;
 
@@ -30,6 +30,10 @@ impl ast::AstLang for CAst {
 }
 
 pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String {
+    traverse_c_ast_with_width(ast_tree, src, style, options::DEFAULT_C_MAX_WIDTH)
+}
+
+pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style, max_width: usize) -> String {
     let root = ast_tree.root_node();
     let mut result = String::with_capacity(src.len() + src.len() / 8 + 64);
     let mut last_group_kind = "";
@@ -289,7 +293,7 @@ pub fn traverse_c_ast(ast_tree: &Tree, src: &str, style: utils::Style) -> String
     utils::format_else_lines(&mut result, &style);
     utils::close_empty_curly_brace_blocks(&mut result);
     result = utils::fix_stars(&result);
-    utils::tidy_up_loose_ends(&mut result, style);
+    utils::tidy_up_loose_ends_with_width(&mut result, style, max_width);
     return result;
 }
 

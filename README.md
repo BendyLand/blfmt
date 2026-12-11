@@ -80,7 +80,7 @@ blfmt -w path/to/file.c       # format in place
 ```
  - C/C++ files will be formatted using my personal favorite style (basically the Stroustrup variant of K&R). 
  - Beyond brace placement, a few opinionated rules are applied automatically:
-   - Indentation uses tabs, and lines wrap around column 100 (aligning trailing `&&` / `||` operators in wrapped boolean conditions).
+   - Indentation uses tabs, and lines wrap around column 100 by default (configurable via `-m` / `--max-width`, aligning trailing `&&` / `||` operators in wrapped boolean conditions).
    - Pointer stars (`int* p`) and C++ references (`int& r`, `T&& v`) bind to the type on the left.
    - Multiple declarations on one line (`int *a, *b;`) are split onto their own lines (except inside loop headers like `for`).
    - Functions, structs, classes, unions, multiline enums, `namespace`, and `extern "C"` blocks place `{` on a new line (`namespace` and `extern "C" { ... }` linkage blocks do not indent top-level declarations inside them).
@@ -122,6 +122,13 @@ blfmt path/to/file.c --style=allman -w
 ```
 (Note: top level statements will still get newline braces in K&R style. E.g. function and struct definitions)
 Stroustrup will be used by default.
+
+You can also customize the maximum column width for long-line wrapping (and multiline `#define` backslash alignment) with `-m` / `--max-width` (or `--width`; default is `100`):
+```bash
+blfmt path/to/file.c -m 80
+blfmt path/to/file.cpp --max-width 120
+blfmt path/to/file.cpp --max-width=90 -s allman -w
+```
 
 **Known limitations:**
  - Mid-expression preprocessor directives inside function call arguments:

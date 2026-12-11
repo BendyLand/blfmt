@@ -10,6 +10,7 @@ pub struct ParsedArgs {
     pub write: bool,
     pub help: bool,
     pub style: utils::Style,
+    pub max_width: usize,
     pub txt_opts: options::TxtOpts,
     pub titles: Vec<String>,
 }
@@ -26,6 +27,9 @@ fn is_known_flag(arg: &str) -> bool {
             | "--stdin"
             | "-s"
             | "--style"
+            | "-m"
+            | "--max-width"
+            | "--width"
             | "-o"
             | "--opts"
             | "--options"
@@ -34,6 +38,9 @@ fn is_known_flag(arg: &str) -> bool {
             | "--"
     ) || arg.starts_with("-s=")
         || arg.starts_with("--style=")
+        || arg.starts_with("-m=")
+        || arg.starts_with("--max-width=")
+        || arg.starts_with("--width=")
         || arg.starts_with("--stdin=")
         || arg.starts_with("-o=")
         || arg.starts_with("--opts=")
@@ -69,6 +76,7 @@ where
     let mut write = false;
     let mut help = false;
     let mut style = utils::Style::Stroustrup;
+    let mut max_width = options::DEFAULT_C_MAX_WIDTH;
     let mut txt_opts = options::TxtOpts::default();
     let mut titles: Vec<String> = Vec::new();
     let mut saw_titles_flag = false;
@@ -145,6 +153,33 @@ where
                     ));
                 };
                 style = parsed_style;
+                titles_came_last = false;
+                i += 1;
+            },
+            "-m" | "--max-width" | "--width" => {
+                if i + 1 >= args.len() {
+                    return Err(format!("Error: '{}' requires a positive integer column width.", arg));
+                }
+                let val = &args[i + 1];
+                let Some(parsed_width) = options::parse_max_width_value(val) else {
+                    return Err(format!(
+                        "Error: invalid max width '{}' for '{}' (expected a positive integer).",
+                        val, arg
+                    ));
+                };
+                max_width = parsed_width;
+                titles_came_last = false;
+                i += 2;
+            },
+            _ if arg.starts_with("-m=") || arg.starts_with("--max-width=") || arg.starts_with("--width=") => {
+                let val = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
+                let Some(parsed_width) = options::parse_max_width_value(val) else {
+                    return Err(format!(
+                        "Error: invalid max width '{}' in '{}' (expected a positive integer).",
+                        val, arg
+                    ));
+                };
+                max_width = parsed_width;
                 titles_came_last = false;
                 i += 1;
             },
@@ -227,6 +262,7 @@ where
             write: false,
             help: true,
             style,
+            max_width,
             txt_opts,
             titles,
         });
@@ -284,6 +320,7 @@ where
         write: write && !is_stdin,
         help: false,
         style,
+        max_width,
         txt_opts,
         titles,
     })
@@ -376,5 +413,49 @@ mod tests {
         assert!(parse_args_from(["-o", "80", "notes.txt"]).is_err());
         assert!(parse_args_from(["--unknown", "foo.c"]).is_err());
         assert!(parse_args_from(["a.c", "b.c"]).is_err());
+    }
+
+    #[test]
+    fn parses_max_width_flag_forms_and_rejects_invalid_values() {
+        let def = parse_args_from(["foo.c"]).unwrap();
+        assert_eq!(def.max_width, 100);
+
+        let a = parse_args_from(["foo.c", "-m", "80", "-s", "allman", "-w"]).unwrap();
+        assert_eq!(a.filepath, "foo.c");
+        assert_eq!(a.max_width, 80);
+        assert!(matches!(a.style, utils::Style::Allman));
+        assert!(a.write);
+
+        let b = parse_args_from(["--max-width", "120", "foo.cpp"]).unwrap();
+        assert_eq!(b.filepath, "foo.cpp");
+        assert_eq!(b.max_width, 120);
+
+        let c = parse_args_from(["--max-width=72", "--stdin=.c"]).unwrap();
+        assert!(c.is_stdin);
+        assert_eq!(c.filepath, ".c");
+        assert_eq!(c.max_width, 72);
+
+        let d = parse_args_from(["-m=64", "foo.h"]).unwrap();
+        assert_eq!(d.filepath, "foo.h");
+        assert_eq!(d.max_width, 64);
+
+        let e = parse_args_from(["--width", "90", "foo.cc"]).unwrap();
+        assert_eq!(e.max_width, 90);
+
+        let f = parse_args_from(["--width=110", "foo.hpp"]).unwrap();
+        assert_eq!(f.max_width, 110);
+
+        // Does not get swallowed by `-t`
+        let g = parse_args_from(["-t", "Intro", "-m", "85", "notes.txt"]).unwrap();
+        assert_eq!(g.titles, vec!["Intro"]);
+        assert_eq!(g.max_width, 85);
+
+        assert!(parse_args_from(["-m"]).is_err());
+        assert!(parse_args_from(["foo.c", "--max-width"]).is_err());
+        assert!(parse_args_from(["-m", "0", "foo.c"]).is_err());
+        assert!(parse_args_from(["-m", "-80", "foo.c"]).is_err());
+        assert!(parse_args_from(["--max-width=0", "foo.cpp"]).is_err());
+        assert!(parse_args_from(["--max-width=", "foo.cpp"]).is_err());
+        assert!(parse_args_from(["--max-width=abc", "foo.cpp"]).is_err());
     }
 }

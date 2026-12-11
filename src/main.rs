@@ -42,10 +42,10 @@ fn main() {
             format::format_txt_file(&cli.filepath, cli.txt_opts, &cli.titles, cli.write, stdin_text);
         },
         ".cpp" | ".cc" | ".C" | ".h" | ".hpp" | ".hh" | ".H" => {
-            format::format_cpp_file(&cli.filepath, cli.style, cli.write, stdin_text);
+            format::format_cpp_file(&cli.filepath, cli.style, cli.max_width, cli.write, stdin_text);
         },
         ".c" => {
-            format::format_c_file(&cli.filepath, cli.style, cli.write, stdin_text);
+            format::format_c_file(&cli.filepath, cli.style, cli.max_width, cli.write, stdin_text);
         },
         _ => {
             println!("Unsupported file type.");
