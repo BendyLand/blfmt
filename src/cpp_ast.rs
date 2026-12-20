@@ -234,6 +234,22 @@ pub fn traverse_cpp_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Sty
                 last_group_kind = "preproc_include";
             },
             "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(&CTX, child, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    if pending_incomplete_decl {
+                        ast_utils::merge_incomplete_decl_into_result(&mut result, &recovered);
+                    } else {
+                        if last_group_kind.contains("preproc") {
+                            result += "\n";
+                        }
+                        let _ = write!(result, "{}\n", recovered);
+                    }
+                    pending_incomplete_decl = false;
+                    last_group_kind = "declaration";
+                    continue;
+                }
                 let missing_semi = ast_utils::node_has_missing_semicolon(child);
                 let declaration = ast::handle_declaration(&CTX, child, src);
                 if declaration.trim() == ";"

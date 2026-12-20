@@ -1060,3 +1060,416 @@ pub fn try_format_cpp_bool_template_call<L: AstLang>(
     let args_str = ast::handle_parenthesized_expression(ctx, rhs, src);
     Some(format!("{}<{}>{}", callee_str, targ_str, args_str))
 }
+
+fn skip_c_comment_or_literal(bytes: &[u8], mut i: usize, limit: usize) -> Option<usize> {
+    let b = bytes[i];
+    if b == b'/' && i + 1 < limit {
+        if bytes[i + 1] == b'/' {
+            i += 2;
+            while i < limit && bytes[i] != b'\n' {
+                i += 1;
+            }
+            return Some(i);
+        }
+        if bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < limit {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    return Some(i + 2);
+                }
+                i += 1;
+            }
+            return Some(limit);
+        }
+    }
+    if b == b'R' && i + 1 < limit && bytes[i + 1] == b'"' {
+        let prev_is_ident = i > 0 && {
+            let p = bytes[i - 1];
+            (p.is_ascii_alphanumeric() || p == b'_') && !matches!(p, b'L' | b'u' | b'U')
+        };
+        if !prev_is_ident {
+            let delim_start = i + 2;
+            let mut d_end = delim_start;
+            while d_end < limit
+                && d_end - delim_start <= 16
+                && !matches!(bytes[d_end], b'(' | b')' | b'\\' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                d_end += 1;
+            }
+            if d_end < limit && bytes[d_end] == b'(' {
+                let delim = &bytes[delim_start..d_end];
+                let mut k = d_end + 1;
+                while k + delim.len() < limit {
+                    if bytes[k] == b')'
+                        && &bytes[k + 1..k + 1 + delim.len()] == delim
+                        && bytes.get(k + 1 + delim.len()) == Some(&b'"')
+                    {
+                        return Some(k + 2 + delim.len());
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    if b == b'"' {
+        i += 1;
+        while i < limit {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(limit);
+                continue;
+            }
+            if bytes[i] == b'"' {
+                return Some(i + 1);
+            }
+            i += 1;
+        }
+        return Some(limit);
+    }
+    if b == b'\'' {
+        let is_digit_sep = i > 0 && bytes[i - 1].is_ascii_alphanumeric() && {
+            let mut p = i - 1;
+            while p > 0 && (bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_') {
+                p -= 1;
+            }
+            let prefix = &bytes[p..i];
+            !matches!(prefix, b"L" | b"u" | b"U" | b"u8")
+        };
+        if !is_digit_sep {
+            i += 1;
+            while i < limit {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(limit);
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            return Some(limit);
+        }
+    }
+    None
+}
+
+fn skip_balanced_delim(bytes: &[u8], start: usize, limit: usize, open: u8, close: u8) -> Option<usize> {
+    if start >= limit || bytes[start] != open {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < limit {
+        if let Some(next_i) = skip_c_comment_or_literal(bytes, i, limit) {
+            i = next_i;
+            continue;
+        }
+        if bytes[i] == open {
+            depth += 1;
+        } else if bytes[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_single_attribute_specifier(src: &str, start: usize, limit: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if start >= limit {
+        return None;
+    }
+    if start + 1 < limit && bytes[start] == b'[' && bytes[start + 1] == b'[' {
+        let end = skip_balanced_delim(bytes, start, limit, b'[', b']')?;
+        if end >= start + 4 && bytes[end - 2] == b']' && bytes[end - 1] == b']' {
+            return Some(end);
+        }
+        return None;
+    }
+    let rest = &src[start..limit];
+    for kw in ["__attribute__", "__attribute", "__declspec", "alignas", "_Alignas"] {
+        if let Some(after_kw) = rest.strip_prefix(kw) {
+            let next_b = after_kw.as_bytes().first().copied();
+            if next_b.map(|b| b.is_ascii_alphanumeric() || b == b'_').unwrap_or(false) {
+                continue;
+            }
+            let mut p = start + kw.len();
+            while p < limit && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p < limit && bytes[p] == b'(' {
+                return skip_balanced_delim(bytes, p, limit, b'(', b')');
+            }
+        }
+    }
+    None
+}
+
+fn scan_post_declarator_attributes_and_eq(
+    src: &str,
+    after_decl_byte: usize,
+    limit_byte: usize,
+) -> Option<(usize, usize, usize, bool)> {
+    let bytes = src.as_bytes();
+    let limit = limit_byte.min(bytes.len());
+    let mut i = after_decl_byte;
+    let mut saw_newline = false;
+    while i < limit && bytes[i].is_ascii_whitespace() {
+        if bytes[i] == b'\n' {
+            saw_newline = true;
+        }
+        i += 1;
+    }
+    let attr_start = i;
+    let mut attr_end = scan_single_attribute_specifier(src, i, limit)?;
+    i = attr_end;
+    loop {
+        let mut ws = i;
+        while ws < limit && bytes[ws].is_ascii_whitespace() {
+            ws += 1;
+        }
+        if let Some(next_end) = scan_single_attribute_specifier(src, ws, limit) {
+            attr_end = next_end;
+            i = next_end;
+        } else {
+            i = ws;
+            break;
+        }
+    }
+    if i < limit && bytes[i] == b'=' && (i + 1 >= limit || bytes[i + 1] != b'=') {
+        Some((attr_start, attr_end, i, saw_newline))
+    } else {
+        None
+    }
+}
+
+fn find_initializer_semi_byte(src: &str, start_byte: usize, limit_byte: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let limit = limit_byte.min(bytes.len());
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut i = start_byte;
+    while i < limit {
+        if let Some(next_i) = skip_c_comment_or_literal(bytes, i, limit) {
+            i = next_i;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' => {
+                if paren_depth == 0 {
+                    return None;
+                }
+                paren_depth -= 1;
+            },
+            b'[' => bracket_depth += 1,
+            b']' => {
+                if bracket_depth == 0 {
+                    return None;
+                }
+                bracket_depth -= 1;
+            },
+            b'{' => brace_depth += 1,
+            b'}' => {
+                if brace_depth == 0 {
+                    return None;
+                }
+                brace_depth -= 1;
+            },
+            b';' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                return Some(i);
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    None
+}
+
+fn format_attribute_chunk(attr_raw: &str) -> String {
+    let collapsed = spacing_utils::remove_unnecessary_spaces_owned(attr_raw.trim().to_string());
+    let spaced = spacing_utils::ensure_space_after_char_owned(collapsed, ',');
+    if spaced.contains(" ,") {
+        spacing_utils::remove_whitespace_before_commas(&spaced)
+    } else {
+        spaced
+    }
+}
+
+pub fn try_recover_attributed_init_decl<L: AstLang>(
+    ctx: &L,
+    decl_node: Node,
+    limit_byte: usize,
+    src: &str,
+) -> Option<(String, usize)> {
+    if !matches!(decl_node.grammar_name(), "declaration" | "field_declaration")
+        || !node_has_missing_semicolon(decl_node)
+    {
+        return None;
+    }
+
+    let (attr_start, attr_end, eq_byte, saw_newline) =
+        scan_post_declarator_attributes_and_eq(src, decl_node.end_byte(), limit_byte)?;
+    let semi_byte = find_initializer_semi_byte(src, eq_byte + 1, limit_byte)?;
+    let semi_end_byte = semi_byte + 1;
+
+    // Find all sibling CST nodes starting before `semi_end_byte`.
+    let mut last_sib: Option<Node> = None;
+    let mut sib_opt = decl_node.next_sibling();
+    while let Some(sib) = sib_opt {
+        if sib.start_byte() >= semi_end_byte {
+            break;
+        }
+        last_sib = Some(sib);
+        sib_opt = sib.next_sibling();
+    }
+    let consume_end_byte = last_sib
+        .map(|s| s.end_byte().max(semi_end_byte))
+        .unwrap_or(semi_end_byte);
+
+    let init_raw = src[eq_byte + 1..semi_byte].trim();
+    if init_raw.is_empty() {
+        return None;
+    }
+
+    let mut decl_clean = if decl_node.grammar_name() == "field_declaration" {
+        ast::handle_field_declaration(ctx, decl_node, src)
+    } else {
+        ast::handle_declaration(ctx, decl_node, src)
+    };
+    if decl_clean.ends_with(';') {
+        decl_clean.pop();
+    }
+    let attr_formatted = format_attribute_chunk(&src[attr_start..attr_end]);
+
+    let has_non_struct_declarator = decl_node
+        .children(&mut decl_node.walk())
+        .any(|ch| init_utils::declarator_is_array_or_pointer_or_fn(ch));
+    let (real_is_custom, _) = if has_non_struct_declarator {
+        (false, None)
+    } else {
+        init_utils::extract_type_info_from_decl_or_literal(decl_node, src)
+    };
+
+    let rhs_with_eq = if init_raw.starts_with('{') && init_utils::has_embedded_preproc_directive(init_raw) {
+        let fmt_init = init_utils::format_preproc_initializer_list_mode(init_raw, real_is_custom);
+        format!(" = {};", fmt_init)
+    } else {
+        let probe_head = if init_raw.starts_with('{') && !real_is_custom && !has_non_struct_declarator {
+            "int __blfmt_arr[]"
+        } else {
+            decl_clean.rsplit('\n').next().unwrap_or(&decl_clean)
+        };
+        let wrapped = format!("{{\n{} = {};\n}}", probe_head, init_raw);
+        let tree = ctx.parse_wrapped_block(&wrapped);
+        let t_root = tree.root_node();
+        let mut parsed_rhs = None;
+        for ch in t_root.children(&mut t_root.walk()) {
+            if ch.grammar_name() == "compound_statement" {
+                for inner in ch.named_children(&mut ch.walk()) {
+                    if inner.grammar_name() == "declaration" && !inner.has_error() {
+                        let fmt_full = ast::handle_declaration(ctx, inner, &wrapped);
+                        if let Some(rest) = fmt_full.strip_prefix(probe_head) {
+                            if rest.trim_start().starts_with('=') {
+                                parsed_rhs = Some(rest.to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        parsed_rhs.unwrap_or_else(|| format!(" = {};", normalize_inline_error_chunk(init_raw)))
+    };
+
+    let sep = if saw_newline { "\n" } else { " " };
+    let mut combined = format!("{}{}{}{}", decl_clean, sep, attr_formatted, rhs_with_eq);
+
+    if consume_end_byte <= semi_end_byte {
+        return Some((combined, semi_end_byte));
+    }
+
+    let mut tail_start_b = semi_end_byte;
+    let rest_in_sib = &src[tail_start_b..consume_end_byte];
+    if let Some(nl_rel) = rest_in_sib.find('\n') {
+        let same_line = &rest_in_sib[..nl_rel];
+        let trimmed_same = same_line.trim();
+        if trimmed_same.is_empty() {
+            tail_start_b += nl_rel + 1;
+        } else if trimmed_same.starts_with("//")
+            || (trimmed_same.starts_with("/*")
+                && trimmed_same.ends_with("*/")
+                && !trimmed_same[2..trimmed_same.len() - 2].contains("*/"))
+        {
+            combined.push(' ');
+            combined.push_str(trimmed_same);
+            tail_start_b += nl_rel + 1;
+        }
+    }
+
+    let mut tail_slice = &src[tail_start_b..consume_end_byte];
+    let parent_has_missing_close = last_sib
+        .and_then(|ls| {
+            let mut cur = ls.next_sibling();
+            while let Some(s) = cur {
+                if s.grammar_name() == "}" && s.is_missing() {
+                    return Some(true);
+                }
+                cur = s.next_sibling();
+            }
+            None
+        })
+        .unwrap_or(false);
+    if parent_has_missing_close && tail_slice.trim_end().ends_with('}') {
+        let t = tail_slice.trim_end();
+        tail_slice = &t[..t.len() - 1];
+    }
+
+    if tail_slice.trim().is_empty() {
+        return Some((combined, consume_end_byte));
+    }
+
+    let parent_kind = decl_node
+        .parent()
+        .map(|p| p.grammar_name())
+        .unwrap_or("translation_unit");
+    if parent_kind == "compound_statement" {
+        let wrapped = format!("{{\n{}\n}}", tail_slice);
+        let tree = ctx.parse_wrapped_block(&wrapped);
+        let t_root = tree.root_node();
+        let compound = t_root
+            .children(&mut t_root.walk())
+            .find(|ch| ch.grammar_name() == "compound_statement")?;
+        let formatted_compound = ast::handle_compound_statement(ctx, compound, &wrapped);
+        let inner = formatted_compound
+            .strip_prefix("{\n")
+            .unwrap_or(&formatted_compound)
+            .strip_suffix('}')
+            .unwrap_or(&formatted_compound)
+            .trim_end_matches('\n');
+        let unindented = inner
+            .split('\n')
+            .map(|l| l.strip_prefix('\t').unwrap_or(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some((format!("{}\n{}", combined, unindented), consume_end_byte))
+    } else {
+        let wrapped = format!("#if 1\n{}\n#endif", tail_slice);
+        let tree = ctx.parse_wrapped_block(&wrapped);
+        let t_root = tree.root_node();
+        let p_if = t_root
+            .children(&mut t_root.walk())
+            .find(|ch| ch.grammar_name() == "preproc_if")?;
+        let formatted_if = ast::handle_preproc_if(ctx, p_if, &wrapped);
+        let inner = formatted_if
+            .strip_prefix("#if 1\n")
+            .unwrap_or(&formatted_if)
+            .strip_suffix("\n#endif")
+            .unwrap_or(&formatted_if);
+        Some((format!("{}\n{}", combined, inner), consume_end_byte))
+    }
+}

@@ -125,6 +125,16 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 let _ = write!(result, "\t{}\n", preproc_include);
             },
             "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    while idx < children.len() && children[idx].start_byte() < end_b {
+                        idx += 1;
+                    }
+                    let indented = spacing_utils::add_all_leading_tabs(&recovered);
+                    let _ = write!(result, "{}\n", indented);
+                    continue;
+                }
                 let mut declaration = handle_declaration(ctx, node, src);
                 if ast_utils::node_has_missing_semicolon(node)
                     && declaration.trim_end().ends_with(')')
@@ -1319,6 +1329,15 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 parts.push(Cow::from(case_statement));
             },
             "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    while idx < children.len() && children[idx].start_byte() < end_b {
+                        idx += 1;
+                    }
+                    parts.push(Cow::from(spacing_utils::add_all_leading_tabs(&recovered)));
+                    continue;
+                }
                 let mut declaration = handle_declaration(ctx, node, src);
                 if ast_utils::node_has_missing_semicolon(node)
                     && declaration.trim_end().ends_with(')')
@@ -5287,6 +5306,21 @@ pub fn handle_field_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str)
         }
         match node.grammar_name() {
             "field_declaration" => {
+                if let Some((mut recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    if !L::IS_CPP && recovered.contains('*') {
+                        recovered = spacing_utils::remove_pointer_spaces(&recovered);
+                    }
+                    if pending_incomplete_decl {
+                        ast_utils::merge_incomplete_decl_into_parts(&mut parts, &recovered);
+                    } else {
+                        parts.push(Cow::from(spacing_utils::add_all_leading_tabs(&recovered)));
+                    }
+                    pending_incomplete_decl = false;
+                    continue;
+                }
                 let missing_semi = ast_utils::node_has_missing_semicolon(node);
                 let mut field_declaration = handle_field_declaration(ctx, node, src);
                 if !L::IS_CPP && field_declaration.contains("*") {
@@ -5300,6 +5334,18 @@ pub fn handle_field_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str)
                 pending_incomplete_decl = missing_semi;
             },
             "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    if pending_incomplete_decl {
+                        ast_utils::merge_incomplete_decl_into_parts(&mut parts, &recovered);
+                    } else {
+                        parts.push(Cow::from(spacing_utils::add_all_leading_tabs(&recovered)));
+                    }
+                    pending_incomplete_decl = false;
+                    continue;
+                }
                 let missing_semi = ast_utils::node_has_missing_semicolon(node);
                 let declaration = handle_declaration(ctx, node, src);
                 if pending_incomplete_decl {
@@ -6143,8 +6189,15 @@ pub fn handle_preproc_ifdef<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 parts.push(Cow::from(format!("\t{}", field_declaration)));
             },
             "declaration" => {
-                let declaration = handle_declaration(ctx, node, src);
-                parts.push(Cow::from(declaration));
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    parts.push(Cow::from(recovered));
+                } else {
+                    let declaration = handle_declaration(ctx, node, src);
+                    parts.push(Cow::from(declaration));
+                }
             },
             "type_definition" => {
                 let type_definition = handle_type_definition(ctx, node, src);
@@ -6397,8 +6450,15 @@ pub fn handle_preproc_if<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
                 parts.push(Cow::from(preproc_ifdef));
             },
             "declaration" => {
-                let declaration = handle_declaration(ctx, node, src);
-                parts.push(Cow::from(declaration));
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    parts.push(Cow::from(recovered));
+                } else {
+                    let declaration = handle_declaration(ctx, node, src);
+                    parts.push(Cow::from(declaration));
+                }
             },
             "field_declaration" => {
                 let field_declaration = handle_field_declaration(ctx, node, src);
@@ -6651,8 +6711,15 @@ pub fn handle_preproc_else<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 parts.push(Cow::from(return_statement));
             },
             "declaration" => {
-                let declaration = handle_declaration(ctx, node, src);
-                parts.push(Cow::from(declaration));
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    parts.push(Cow::from(recovered));
+                } else {
+                    let declaration = handle_declaration(ctx, node, src);
+                    parts.push(Cow::from(declaration));
+                }
             },
             "field_declaration" => {
                 let field_declaration = handle_field_declaration(ctx, node, src);
@@ -7636,7 +7703,16 @@ pub fn handle_preproc_elif<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
             "preproc_else" => parts.push(Cow::from(handle_preproc_else(ctx, node, src))),
             "preproc_call" => parts.push(Cow::from(handle_preproc_call(ctx, node, src))),
             "expression_statement" => parts.push(Cow::from(handle_expression_statement(ctx, node, src))),
-            "declaration" => parts.push(Cow::from(handle_declaration(ctx, node, src))),
+            "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    parts.push(Cow::from(recovered));
+                } else {
+                    parts.push(Cow::from(handle_declaration(ctx, node, src)));
+                }
+            },
             "field_declaration" => parts.push(Cow::from(format!("\t{}", handle_field_declaration(ctx, node, src)))),
             "function_definition" => parts.push(Cow::from(handle_function_definition(ctx, node, src))),
             "type_definition" => parts.push(Cow::from(handle_type_definition(ctx, node, src))),
@@ -7747,6 +7823,21 @@ pub fn handle_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 comment_utils::push_comment_to_parts(&mut parts, &comment, node.start_byte(), src, false);
             },
             "declaration" => {
+                if let Some((mut recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    if !L::IS_CPP && recovered.contains(" *") {
+                        recovered = spacing_utils::remove_pointer_spaces_owned(recovered);
+                    }
+                    if pending_incomplete_decl {
+                        ast_utils::merge_incomplete_decl_into_parts(&mut parts, &recovered);
+                    } else {
+                        parts.push(Cow::from(recovered));
+                    }
+                    pending_incomplete_decl = false;
+                    continue;
+                }
                 let missing_semi = ast_utils::node_has_missing_semicolon(node);
                 let mut declaration = handle_declaration(ctx, node, src);
                 if !L::IS_CPP && declaration.contains(" *") {

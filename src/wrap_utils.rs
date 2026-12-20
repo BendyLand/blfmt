@@ -1019,7 +1019,7 @@ fn try_expand_brace_initializer(line: &str, target_len: usize, rec_depth: usize)
     }
 
     let elems = split_top_level_args_slices(&code_part[open_brace_idx + 1..close_brace_idx]);
-    if elems.len() < 2 {
+    if elems.is_empty() {
         return None;
     }
 
@@ -1792,6 +1792,100 @@ fn try_wrap_member_call_chain(line: &str, target_len: usize, rec_depth: usize) -
     Some(out_lines)
 }
 
+fn try_wrap_post_declarator_attribute(
+    line: &str,
+    target_len: usize,
+    rec_depth: usize,
+) -> Option<Vec<String>> {
+    let code_only = strip_trailing_comment(line);
+    if !code_only.contains("__attribute") || !code_only.contains('=') {
+        return None;
+    }
+    let bytes = code_only.as_bytes();
+    let n = bytes.len();
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut attr_pos: Option<usize> = None;
+    let mut i = 0usize;
+
+    while i < n {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && (in_string || in_char) {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_char {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && !in_string {
+            in_char = !in_char;
+            i += 1;
+            continue;
+        }
+        if !in_string && !in_char {
+            if i + 1 < n && b == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < n {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'=' if depth == 0 => break,
+                b'_' if depth == 0 && code_only[i..].starts_with("__attribute") => {
+                    let before = code_only[..i].trim();
+                    let prev_ok = before
+                        .as_bytes()
+                        .last()
+                        .map(|&p| p == b']' || p.is_ascii_alphanumeric() || p == b'_')
+                        .unwrap_or(false)
+                        && !matches!(
+                            last_word(before),
+                            "static" | "extern" | "inline" | "const" | "volatile" | "typedef"
+                        );
+                    if prev_ok {
+                        attr_pos = Some(i);
+                        break;
+                    }
+                },
+                _ => {},
+            }
+        }
+        i += 1;
+    }
+
+    let split_idx = attr_pos?;
+    let base_tabs = line.bytes().take_while(|&b| b == b'\t').count();
+    let base_indent = "\t".repeat(base_tabs);
+    let head = format!("{}{}", base_indent, line[..split_idx].trim());
+    let tail = format!("{}{}", base_indent, line[split_idx..].trim_start());
+    let mut out = Vec::with_capacity(2);
+    for part in [head, tail] {
+        if rec_depth < 4 && display_width(strip_trailing_comment(&part)) > target_len {
+            out.extend(wrap_single_long_line_depth(&part, target_len, rec_depth + 1));
+        } else {
+            out.push(part);
+        }
+    }
+    Some(out)
+}
+
 fn wrap_single_long_line_style(
     line: &str,
     target_len: usize,
@@ -1822,6 +1916,10 @@ fn wrap_single_long_line_style(
 
     if let Some(tmpl_lines) = try_wrap_template_declaration(line, target_len, rec_depth) {
         return tmpl_lines;
+    }
+
+    if let Some(attr_lines) = try_wrap_post_declarator_attribute(line, target_len, rec_depth) {
+        return attr_lines;
     }
 
     if let Some(str_lines) = try_split_concatenated_strings(line, base_tabs) {

@@ -90,7 +90,7 @@ fn is_known_scalar_typedef(raw_name: &str) -> bool {
     )
 }
 
-fn declarator_is_array_or_pointer_or_fn(node: Node) -> bool {
+pub(crate) fn declarator_is_array_or_pointer_or_fn(node: Node) -> bool {
     match node.kind() {
         "array_declarator"
         | "pointer_declarator"
@@ -241,7 +241,7 @@ fn is_same_file_collection_or_array_alias(anchor: Node, alias_name: &str, src: &
     false
 }
 
-fn extract_type_info_from_decl_or_literal<'a>(node: Node<'a>, src: &'a str) -> (bool, Option<&'a str>) {
+pub(crate) fn extract_type_info_from_decl_or_literal<'a>(node: Node<'a>, src: &'a str) -> (bool, Option<&'a str>) {
     let ng = node.kind();
     if ng == "type_descriptor" {
         for ch in node.children(&mut node.walk()) {
