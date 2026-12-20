@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 use tree_sitter::{Node, Tree};
-use crate::{ast, c_format, options, utils};
+use crate::{ast, ast_utils, c_format, comment_utils, options, preproc_utils, spacing_utils, utils};
 
 pub struct CAst;
 
@@ -52,11 +52,11 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 last_group_kind = "preproc_include";
             },
             "declaration" => {
-                let missing_semi = ast::node_has_missing_semicolon(child);
+                let missing_semi = ast_utils::node_has_missing_semicolon(child);
                 let mut declaration = ast::handle_declaration(&CTX, child, src);
-                if declaration.contains(" *") { declaration = utils::remove_pointer_spaces_owned(declaration); }
+                if declaration.contains(" *") { declaration = spacing_utils::remove_pointer_spaces_owned(declaration); }
                 if pending_incomplete_decl {
-                    utils::merge_incomplete_decl_into_result(&mut result, &declaration);
+                    ast_utils::merge_incomplete_decl_into_result(&mut result, &declaration);
                 } else {
                     if last_group_kind.contains("preproc") { result += "\n"; }
                     let _ = write!(result, "{}\n", declaration);
@@ -67,7 +67,7 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
             "function_definition" => {
                 let function_definition = ast::handle_function_definition(&CTX, child, src);
                 if pending_incomplete_decl {
-                    utils::merge_incomplete_decl_into_result(&mut result, &function_definition);
+                    ast_utils::merge_incomplete_decl_into_result(&mut result, &function_definition);
                     result += "\n";
                     pending_incomplete_decl = false;
                 } else {
@@ -77,10 +77,10 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 last_group_kind = "function_definition";
             },
             "expression_statement" => {
-                let missing_semi = ast::node_has_missing_semicolon(child);
+                let missing_semi = ast_utils::node_has_missing_semicolon(child);
                 let expression_statement = ast::handle_expression_statement(&CTX, child, src);
                 if pending_incomplete_decl {
-                    utils::merge_incomplete_decl_into_result(&mut result, &expression_statement);
+                    ast_utils::merge_incomplete_decl_into_result(&mut result, &expression_statement);
                     pending_incomplete_decl = missing_semi;
                 } else {
                     let _ = write!(result, "{}\n\n", expression_statement);
@@ -120,8 +120,8 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
             },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, child, src);
-                if !result.trim().is_empty() && utils::trailing_comment_gap(child.start_byte(), src).is_some() {
-                    utils::append_comment_to_result(&mut result, &comment, child.start_byte(), src, "", "\n", true);
+                if !result.trim().is_empty() && comment_utils::trailing_comment_gap(child.start_byte(), src).is_some() {
+                    comment_utils::append_comment_to_result(&mut result, &comment, child.start_byte(), src, "", "\n", true);
                 } else {
                     if last_group_kind == "declaration" || last_group_kind == "preproc_include" {
                         result += "\n";
@@ -164,7 +164,7 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 {
                     result += "\n";
                 }
-                let (preproc_def, end_b) = utils::consume_define_node(child, src);
+                let (preproc_def, end_b) = preproc_utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
                 let _ = write!(result, "{}\n", preproc_def);
                 last_group_kind = "preproc_def";
@@ -192,7 +192,7 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 {
                     result += "\n";
                 }
-                let (preproc_function_def, end_b) = utils::consume_define_node(child, src);
+                let (preproc_function_def, end_b) = preproc_utils::consume_define_node(child, src);
                 skip_until_byte = end_b;
                 let _ = write!(result, "{}\n", preproc_function_def);
                 last_group_kind = "preproc_function_def";
@@ -289,12 +289,7 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
     if result.is_empty() {
         panic!("Fatal: Unable to parse language grammar");
     }
-    result = utils::sort_include_groups(&result);
-    utils::format_else_lines(&mut result, &style);
-    utils::close_empty_curly_brace_blocks(&mut result);
-    result = utils::fix_stars(&result);
-    utils::tidy_up_loose_ends_with_width(&mut result, style, max_width);
-    return result;
+    utils::post_process_formatted_code(result, style, max_width, false)
 }
 
 fn handle_macro_type_specifier(root: Node, src: &str) -> String {
@@ -312,12 +307,12 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
             "call_expression" => result += ast::handle_call_expression(&CTX, node, src).as_str(),
             "ERROR" => {
                 let raw_err = ast::handle_error(&CTX, node, src);
-                let spaced = utils::normalize_inline_error_chunk(&raw_err);
-                utils::append_error_token(&mut result, &spaced, node.end_byte(), src);
+                let spaced = ast_utils::normalize_inline_error_chunk(&raw_err);
+                ast_utils::append_error_token(&mut result, &spaced, node.end_byte(), src);
             },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
-                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
@@ -343,14 +338,14 @@ fn handle_generic_expression(root: Node, src: &str) -> String {
             "default" => result += "default",
             "type_descriptor" => {
                 let td = ast::handle_type_descriptor(&CTX, node, src);
-                result += utils::remove_pointer_spaces_owned(td).as_str();
+                result += spacing_utils::remove_pointer_spaces_owned(td).as_str();
             },
             "generic_association" => {
                 result += handle_generic_expression(node, src).as_str();
             },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
-                utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
