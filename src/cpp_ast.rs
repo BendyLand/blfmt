@@ -646,7 +646,10 @@ pub fn traverse_cpp_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Sty
                     last_group_kind = "}";
                 }
             },
-            _ => println!("Unknown cpp grammar name 1: {}\n", &child.grammar_name()),
+            _ => {
+                eprintln!("Unknown cpp grammar name 1: {}\n", &child.grammar_name());
+                std::process::exit(1);
+            },
         }
     }
     if result.is_empty() {
@@ -674,7 +677,10 @@ fn handle_using_declaration(root: Node, src: &str) -> String {
                 result += &qualified_identifier;
             },
             ";" => result += ";",
-            _ => println!("Using declaration: {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("Using declaration: {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -850,7 +856,10 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
                 temp = "".to_string();
             },
             "for" => temp += "for ",
-            _ => println!("You shouldn't be here (cpp for_range_loop): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap()),
+            _ => {
+                eprintln!("You shouldn't be here (cpp for_range_loop): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     if let Some(formatted) = ast_utils::try_format_for_loop_body(&CTX, root, &vec, true, src) {
@@ -933,7 +942,10 @@ fn handle_qualified_identifier<'a>(root: Node, src: &'a str) -> Cow<'a, str> {
                     result += "::";
                 }
             },
-            _ => println!("You shouldn't be here (cpp qualified_identifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp qualified_identifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     Cow::Owned(result)
@@ -955,7 +967,10 @@ fn handle_template_type(root: Node, src: &str) -> String {
                 let template_argument_list = handle_template_argument_list(node, src);
                 result += &template_argument_list;
             },
-            _ => println!("You shouldn't be here (cpp template_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -981,7 +996,10 @@ fn handle_template_function(root: Node, src: &str) -> String {
                 let template_argument_list = handle_template_argument_list(node, src);
                 result += &template_argument_list;
             },
-            _ => println!("You shouldn't be here (cpp template_function): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_function): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1045,7 +1063,10 @@ fn handle_template_argument_list(root: Node, src: &str) -> String {
             "<" => result += "<",
             ">" => result += ">",
             "," => result += ", ",
-            _ => println!("You shouldn't be here (cpp template_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1177,7 +1198,10 @@ fn handle_condition_clause(root: Node, src: &str) -> String {
             "false" => result += "false",
             "null" => result += handle_null(node, src),
             "this" => result += "this",
-            _ => println!("You shouldn't be here (cpp condition_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp condition_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1289,7 +1313,10 @@ fn handle_subscript_argument_list(root: Node, src: &str) -> String {
             "," => result += ", ",
             "[" => result += "[",
             "]" => result += "]",
-            _ => println!("You shouldn't be here (cpp subscript_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp subscript_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1330,7 +1357,10 @@ fn handle_field_initializer_list(root: Node, src: &str) -> String {
             "..." => result += "...",
             ":" => result += "\t: ",
             "," => result += ", ",
-            _ => println!("You shouldn't be here (cpp field_initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp field_initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1360,7 +1390,10 @@ fn handle_field_initializer(root: Node, src: &str) -> String {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 result += &initializer_list;
             },
-            _ => println!("You shouldn't be here (cpp field_initializer): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp field_initializer): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1411,7 +1444,10 @@ fn handle_reference_declarator(root: Node, src: &str) -> String {
             },
             "&" => result += "& ",
             "&&" => result += "&& ",
-            _ => println!("You shouldn't be here (cpp reference_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp reference_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1423,7 +1459,10 @@ fn handle_abstract_reference_declarator(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "&" => result += "&",
             "&&" => result += "&&",
-            _ => println!("You shouldn't be here (cpp abstract_reference_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp abstract_reference_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1467,7 +1506,10 @@ fn handle_class_specifier(root: Node, src: &str) -> String {
                 let _ = write!(result, "\n{}", field_declaration_list);
             },
             "class" => result += "class",
-            _ => println!("You shouldn't be here (cpp class_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp class_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1531,7 +1573,10 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
             },
             "template" => result += "template ",
             ";" => (),
-            _ => println!("You shouldn't be here (cpp template_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1568,7 +1613,10 @@ fn handle_template_parameter_list(root: Node, src: &str) -> String {
             "<" => result += "<",
             ">" => result += ">",
             "," => result += ", ",
-            _ => println!("You shouldn't be here (cpp template_parameter_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_parameter_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1584,7 +1632,10 @@ fn handle_type_parameter_declaration(root: Node, src: &str) -> String {
             },
             "typename" => result += "typename ",
             "class" => result += "class ",
-            _ => println!("You shouldn't be here (type_parameter_declaration): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (type_parameter_declaration): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result.trim_end().to_string();
@@ -1597,7 +1648,10 @@ fn handle_access_specifier(root: Node, src: &str) -> String {
             "public" => result += "public:",
             "private" => result += "private:",
             "protected" => result += "protected:",
-            _ => println!("You shouldn't be here (cpp access_specifier): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp access_specifier): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1616,7 +1670,10 @@ fn handle_try_statement(root: Node, src: &str) -> String {
                 let catch_clause = handle_catch_clause(node, src);
                 parts.push(Cow::from(catch_clause));
             }
-            _ => println!("You shouldn't be here (cpp try_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp try_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let result = parts.join(" ");
@@ -1636,7 +1693,10 @@ fn handle_catch_clause(root: Node, src: &str) -> String {
                 let compound_statement = ast::handle_compound_statement(&CTX, node, src);
                 parts.push(Cow::from(compound_statement));
             },
-            _ => println!("You shouldn't be here (cpp catch_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp catch_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let result = parts.join(" ");
@@ -1679,7 +1739,10 @@ fn handle_lambda_expression(root: Node, src: &str) -> String {
                 parts.push(Cow::from(error));
             },
             ";" => (), // handled in compound_statement
-            _ => println!("You shouldn't be here (cpp lambda_expression): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp lambda_expression): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let mut result = parts.join(" ");
@@ -1718,7 +1781,10 @@ fn handle_lambda_capture_specifier(root: Node, src: &str) -> String {
             "," => result += ", ",
             "[" => result += "[",
             "]" => result += "]",
-            _ => println!("You shouldn't be here (cpp lambda_capture_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp lambda_capture_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1739,7 +1805,10 @@ fn handle_namespace_alias_definition(root: Node, src: &str) -> String {
                 let nested_namespace_specifier = handle_nested_namespace_specifier(node, src);
                 parts.push(Cow::from(nested_namespace_specifier));
             },
-            _ => println!("You shouldn't be here (cpp namespace_alias_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp namespace_alias_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let mut result = parts.join(" ");
@@ -1768,7 +1837,10 @@ fn handle_nested_namespace_specifier(root: Node, src: &str) -> String {
                     result += "::";
                 }
             },
-            _ => println!("You shouldn't be here (cpp nested_namespace_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp nested_namespace_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1796,7 +1868,10 @@ fn handle_alias_declaration(root: Node, src: &str) -> String {
             "attribute_specifier" | "attribute_declaration" => {
                 parts.push(Cow::Borrowed(ast::handle_attribute(node, src)));
             },
-            _ => println!("You shouldn't be here (cpp alias_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp alias_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let mut result = parts.join(" ");
@@ -1853,7 +1928,10 @@ fn handle_new_expression(root: Node, src: &str) -> String {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 result += &initializer_list;
             },
-            _ => println!("You shouldn't be here (cpp new_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp new_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1883,7 +1961,10 @@ fn handle_namespace_definition(root: Node, src: &str) -> String {
                 let declaration_list = ast::handle_declaration_list(&CTX, node, src);
                 parts.push(Cow::from(declaration_list));
             },
-            _ => println!("You shouldn't be here (cpp namespace_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp namespace_definition): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let result = parts.join("\n");
@@ -1901,7 +1982,10 @@ fn handle_structured_binding_declarator(root: Node, src: &str) -> String {
                 let identifier = ast::handle_identifier(&CTX, node, src);
                 result += &identifier;
             },
-            _ => println!("You shouldn't be here (cpp structured_binding_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp structured_binding_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1954,7 +2038,10 @@ fn handle_static_assert_declaration(root: Node, src: &str) -> String {
             ")" => result += ")",
             "," => result += ", ",
             ";" => result += ";",
-            _ => println!("You shouldn't be here (cpp static_assert_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp static_assert_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -1985,7 +2072,10 @@ fn handle_placeholder_type_specifier(root: Node, src: &str) -> String {
                 result += &decltype;
             },
             "auto" => result += "auto ",
-            _ => println!("You shouldn't be here (cpp placeholder_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp placeholder_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2012,7 +2102,10 @@ fn handle_variadic_parameter_declaration(root: Node, src: &str) -> String {
                     parts.push(Cow::from(vd));
                 }
             },
-            _ => println!("You shouldn't be here: (cpp handle_variadic_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here: (cpp handle_variadic_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return spacing_utils::remove_reference_spaces(&parts.join(" "));
@@ -2033,7 +2126,10 @@ fn handle_variadic_type_parameter_declaration(root: Node, src: &str) -> String {
             "typename" => result += "typename",
             "class" => result += "class",
             "..." => result += "... ",
-            _ => println!("You shouldn't be here: (cpp handle_variadic_type_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here: (cpp handle_variadic_type_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result.trim_end().to_string();
@@ -2048,7 +2144,10 @@ fn handle_variadic_declarator(root: Node, src: &str) -> String {
                 result += &identifier;
             },
             "..." => result += "... ",
-            _ => println!("You shouldn't be here (cpp variadic_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp variadic_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result.trim_end().to_string();
@@ -2079,7 +2178,10 @@ fn handle_base_class_clause(root: Node, src: &str) -> String {
             "..." => parts.push(Cow::Borrowed("...")),
             ":" => parts.push(Cow::Borrowed(":")),
             "," => parts.push(Cow::Borrowed(",")),
-            _ => println!("You shouldn't be here (cpp base_class_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp base_class_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let mut result = parts.join(" ");
@@ -2114,7 +2216,10 @@ fn handle_parameter_pack_expansion(root: Node, src: &str) -> String {
                 result += &binary_expression;
             },
             "..." => result += "...",
-            _ => println!("You shouldn't be here (cpp parameter_pack_expansion): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp parameter_pack_expansion): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2132,7 +2237,10 @@ fn handle_optional_type_parameter_declaration(root: Node, src: &str) -> String {
             "typename" => parts.push(Cow::Borrowed("typename")),
             "class" => parts.push(Cow::Borrowed("class")),
             "=" => parts.push(Cow::Borrowed("=")),
-            _ => println!("You shouldn't be here (cpp optional_type_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp optional_type_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return parts.join(" ");
@@ -2174,7 +2282,10 @@ fn handle_decltype(root: Node, src: &str) -> String {
             "auto" => result += "auto",
             "(" => result += "(",
             ")" => result += ")",
-            _ => println!("You shouldn't be here (cpp decltype): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp decltype): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2206,7 +2317,10 @@ fn handle_destructor_name(root: Node, src: &str) -> String {
                 }
             },
             "~" => result += "~",
-            _ => println!("You shouldn't be here (cpp destructor_name): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp destructor_name): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2242,7 +2356,10 @@ fn handle_friend_declaration(root: Node, src: &str) -> String {
             "union" => result += "union ",
             "typename" => result += "typename ",
             ";" => result += ";",
-            _ => println!("You shouldn't be here (cpp friend_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp friend_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2285,7 +2402,10 @@ fn handle_pointer_type_declarator(root: Node, src: &str) -> String {
                 let _ = write!(result, " {}", error);
             },
             "*" => result += "*",
-            _ => println!("You shouldn't be here (cpp pointer_type_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp pointer_type_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2340,7 +2460,10 @@ fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
             "=" => parts.push(Cow::Borrowed("=")),
             "true" => parts.push(Cow::Borrowed("true")),
             "false" => parts.push(Cow::Borrowed("false")),
-            _ => println!("You shouldn't be here (cpp optional_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp optional_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let mut result = parts.join(" ");
@@ -2360,7 +2483,10 @@ fn handle_default_method_clause(root: Node, src: &str) -> String {
             "=" => result += " = ",
             ";" => result += ";",
             "default" => result += "default",
-            _ => println!("You shouldn't be here (cpp default_method_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp default_method_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2373,7 +2499,10 @@ fn handle_delete_method_clause(root: Node, src: &str) -> String {
             "=" => result += " = ",
             ";" => result += ";",
             "delete" => result += "delete",
-            _ => println!("You shouldn't be here (cpp delete_method_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp delete_method_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2390,7 +2519,10 @@ fn handle_explicit_function_specifier(root: Node, src: &str) -> String {
             "identifier" => result += ast::handle_identifier(&CTX, node, src),
             "true" => result += "true",
             "false" => result += "false",
-            _ => println!("You shouldn't be here (cpp explicit_function_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp explicit_function_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     if result.is_empty() {
@@ -2405,7 +2537,10 @@ fn handle_virtual_specifier<'a>(root: Node, src: &'a str) -> &'a str {
         match node.grammar_name() {
             "final" => result = "final",
             "override" => result = "override",
-            _ => println!("You shouldn't be here (cpp virtual_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp virtual_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     if result.is_empty() {
@@ -2422,7 +2557,10 @@ fn handle_trailing_return_type(root: Node, src: &str) -> String {
             "type_descriptor" => result += ast::handle_type_descriptor(&CTX, node, src).as_str(),
             "decltype" => result += handle_decltype(node, src).as_str(),
             "placeholder_type_specifier" => result += handle_placeholder_type_specifier(node, src).trim(),
-            _ => println!("You shouldn't be here (cpp trailing_return_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp trailing_return_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2453,7 +2591,10 @@ fn handle_template_method(root: Node, src: &str) -> String {
             "identifier" => result += ast::handle_identifier(&CTX, node, src),
             "operator_name" => result += handle_operator_name(node, src).as_str(),
             "template_argument_list" => result += handle_template_argument_list(node, src).as_str(),
-            _ => println!("You shouldn't be here (cpp template_method): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_method): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2479,7 +2620,10 @@ fn handle_template_instantiation(root: Node, src: &str) -> String {
             "pointer_declarator" => parts.push(Cow::from(ast::handle_pointer_declarator(&CTX, node, src))),
             "reference_declarator" => parts.push(Cow::from(handle_reference_declarator(node, src))),
             ";" => parts.push(Cow::Borrowed(";")),
-            _ => println!("You shouldn't be here (cpp template_instantiation): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp template_instantiation): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let result = parts.join(" ");
@@ -2502,7 +2646,10 @@ fn handle_delete_expression(root: Node, src: &str) -> String {
             "call_expression" => { let _ = write!(result, " {}", ast::handle_call_expression(&CTX, node, src)); },
             "parenthesized_expression" => { let _ = write!(result, " {}", ast::handle_parenthesized_expression(&CTX, node, src)); },
             "this" => result += " this",
-            _ => println!("You shouldn't be here (cpp delete_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp delete_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2521,7 +2668,10 @@ fn handle_throw_statement(root: Node, src: &str) -> String {
             "new_expression" => parts.push(Cow::from(handle_new_expression(node, src))),
             "binary_expression" => parts.push(Cow::from(ast::handle_binary_expression(&CTX, node, src))),
             ";" => parts.push(Cow::Borrowed(";")),
-            _ => println!("You shouldn't be here (cpp throw_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp throw_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     let result = parts.join(" ");
@@ -2569,7 +2719,10 @@ fn handle_operator_cast(root: Node, src: &str) -> String {
                 }
             },
             "operator" => result += "operator",
-            _ => println!("You shouldn't be here (cpp operator_cast): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp operator_cast): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2606,7 +2759,10 @@ fn handle_dependent_type(root: Node, src: &str) -> String {
             "qualified_identifier" => result += &handle_qualified_identifier(node, src),
             "template_type" => result += handle_template_type(node, src).as_str(),
             "dependent_type" => result += handle_dependent_type(node, src).as_str(),
-            _ => println!("You shouldn't be here (cpp dependent_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp dependent_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     return result;
@@ -2633,7 +2789,10 @@ fn handle_dependent_name(root: Node, src: &str) -> String {
             "template_type" => result += handle_template_type(node, src).as_str(),
             "operator_name" => result += handle_operator_name(node, src).as_str(),
             "template_argument_list" => result += handle_template_argument_list(node, src).as_str(),
-            _ => println!("You shouldn't be here (cpp dependent_name): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or("")),
+            _ => {
+                eprintln!("You shouldn't be here (cpp dependent_name): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                std::process::exit(1);
+            },
         }
     }
     result
@@ -2675,11 +2834,12 @@ fn handle_fold_expression(root: Node, src: &str) -> String {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     inner.push(expr.into_owned());
                 } else {
-                    println!(
+                    eprintln!(
                         "You shouldn't be here (cpp fold_expression): {}: {}\n",
                         g,
                         node.utf8_text(src.as_bytes()).unwrap_or("")
                     );
+                    std::process::exit(1);
                 }
             },
         }
@@ -2775,11 +2935,12 @@ fn handle_lambda_capture_initializer(root: Node, src: &str) -> String {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     result += &expr;
                 } else {
-                    println!(
+                    eprintln!(
                         "You shouldn't be here (cpp lambda_capture_initializer): {}: {}\n",
                         node.grammar_name(),
                         node.utf8_text(src.as_bytes()).unwrap_or("")
                     );
+                    std::process::exit(1);
                 }
             },
         }

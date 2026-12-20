@@ -302,7 +302,10 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 }
             },
             ";" => (), // handled in functions above
-            _ => println!("Unknown c grammar name 1: {}\n", &child.grammar_name()),
+            _ => {
+                eprintln!("Unknown c grammar name 1: {}\n", &child.grammar_name());
+                std::process::exit(1);
+            },
         }
     }
     if result.is_empty() {
@@ -337,7 +340,8 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     result += &expr;
                 } else {
-                    println!("You shouldn't be here (c macro_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    eprintln!("You shouldn't be here (c macro_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
                 }
             },
         }
@@ -370,11 +374,12 @@ fn handle_generic_expression(root: Node, src: &str) -> String {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     result += &expr;
                 } else {
-                    println!(
+                    eprintln!(
                         "You shouldn't be here (c generic_expression): {}: {}\n",
                         node.grammar_name(),
                         node.utf8_text(src.as_bytes()).unwrap_or("")
                     );
+                    std::process::exit(1);
                 }
             },
         }
