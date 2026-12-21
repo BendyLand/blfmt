@@ -553,6 +553,8 @@ fn remove_pointer_spaces_single(line: &str, initial_after_eq: bool) -> (String, 
                 }
             } else if c == '{' && !seen_eq && is_direct_brace_init_prefix(&result) {
                 seen_eq = true;
+            } else if c == ';' {
+                seen_eq = false;
             }
             if i + 1 < chars.len() && i > 0 {
                 // Do not turn binary multiplication `a * b` into `a* b`!
@@ -694,6 +696,8 @@ fn remove_reference_spaces_single(line: &str, initial_after_eq: bool) -> (String
                 }
             } else if c == '{' && !seen_eq && is_direct_brace_init_prefix(&result) {
                 seen_eq = true;
+            } else if c == ';' {
+                seen_eq = false;
             }
             if i + 1 < chars.len() && i > 0 {
                 let after_eq = seen_eq;
@@ -947,7 +951,7 @@ fn remove_unnecessary_spaces_single(line: &str) -> String {
             }
             // Remove space before `[` only when attached to an identifier/type/subscript (`arr [0]` -> `arr[0]`),
             // NOT before a C++ lambda capture or structured binding (`= [x]`, `, [x]`, `return [x]`, `auto [x, y]`)!
-            if next == '[' && c == ' ' {
+            if next == '[' && c == ' ' && chars.get(i + 2) != Some(&'[') {
                 let prev_non_space = result.trim_end().chars().last();
                 let prev_w = last_word(&result);
                 if let Some(p) = prev_non_space {

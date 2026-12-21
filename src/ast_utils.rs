@@ -39,6 +39,7 @@ pub fn is_declaration_specifier<L: AstLang>(node: Node) -> bool {
                 | "array_declarator"
                 | "function_declarator"
                 | "parenthesized_declarator"
+                | "attributed_declarator"
                 | "structured_binding_declarator"
                 | "operator_cast"
         ) || node.kind() == "identifier")
@@ -55,6 +56,10 @@ pub fn is_declaration_specifier<L: AstLang>(node: Node) -> bool {
                 | "macro_type_specifier"
                 | "alignas_qualifier"
                 | "alignas_specifier"
+                | "attribute_specifier"
+                | "attribute_declaration"
+                | "ms_declspec_modifier"
+                | "ms_call_modifier"
         ) || node.kind() == "type_identifier"
     }
 }
@@ -178,6 +183,8 @@ pub fn format_control_flow_body(
                     | "while_statement"
                     | "do_statement"
                     | "switch_statement"
+                    | "try_statement"
+                    | "seh_try_statement"
             ));
 
     if !needs_braces {
@@ -292,6 +299,7 @@ pub fn format_do_while_body(
                     | "do_statement"
                     | "switch_statement"
                     | "try_statement"
+                    | "seh_try_statement"
             ));
 
     if needs_braces {

@@ -573,6 +573,8 @@ impl PreprocKwHelper for char {
             || after.starts_with("ifndef ")
             || after.starts_with("elif ")
             || after.starts_with("elif(")
+            || after.starts_with("elifdef ")
+            || after.starts_with("elifndef ")
             || after == "else"
             || after.starts_with("else ")
             || after == "endif"

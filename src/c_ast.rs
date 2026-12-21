@@ -15,14 +15,14 @@ impl ast::AstLang for CAst {
         c_format::parse_existing_c_file(wrapped)
     }
 
-    fn handle_null<'a>(&self, _node: Node, _src: &'a str) -> &'a str {
-        "NULL"
+    fn handle_null<'a>(&self, node: Node, src: &'a str) -> &'a str {
+        node.utf8_text(src.as_bytes()).unwrap_or("NULL")
     }
 
     fn dispatch_node<'a>(&self, node: Node, src: &'a str) -> Option<Cow<'a, str>> {
         match node.grammar_name() {
             "macro_type_specifier" => Some(Cow::Owned(handle_macro_type_specifier(node, src))),
-            "generic_expression" => Some(Cow::Owned(handle_generic_expression(node, src))),
+            "generic_expression" => Some(Cow::Owned(ast::handle_generic_expression(&CTX, node, src))),
             "linkage_specification" => Some(Cow::Owned(ast::handle_linkage_specification(&CTX, node, src))),
             _ => None,
         }
@@ -203,6 +203,11 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 let _ = write!(result, "{}\n\n", preproc_elif);
                 last_group_kind = "preproc_elif";
             },
+            "preproc_elifdef" => {
+                let preproc_elifdef = ast::handle_preproc_elifdef(&CTX, child, src);
+                let _ = write!(result, "{}\n\n", preproc_elifdef);
+                last_group_kind = "preproc_elifdef";
+            },
             "preproc_function_def" => {
                 if !last_group_kind.is_empty()
                     && last_group_kind != "comment"
@@ -284,6 +289,31 @@ pub fn traverse_c_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Style
                 let _ = write!(result, "{}\n", goto_statement);
                 last_group_kind = "goto_statement";
             },
+            "case_statement" => {
+                let case_statement = ast::handle_case_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", case_statement);
+                last_group_kind = "case_statement";
+            },
+            "seh_try_statement" => {
+                let seh_try_statement = ast::handle_seh_try_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n\n", seh_try_statement);
+                last_group_kind = "seh_try_statement";
+            },
+            "seh_leave_statement" => {
+                let seh_leave_statement = ast::handle_seh_leave_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", seh_leave_statement);
+                last_group_kind = "seh_leave_statement";
+            },
+            "identifier" => {
+                let identifier = ast::handle_identifier(&CTX, child, src);
+                let _ = write!(result, "{}\n", identifier);
+                last_group_kind = "identifier";
+            },
+            "primitive_type" => {
+                let primitive_type = ast::handle_primitive_type(child, src);
+                let _ = write!(result, "{} ", primitive_type);
+                last_group_kind = "primitive_type";
+            },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
                 let _ = write!(result, "{}\n\n", preproc_else);
@@ -347,42 +377,4 @@ fn handle_macro_type_specifier(root: Node, src: &str) -> String {
         }
     }
     return result;
-}
-
-fn handle_generic_expression(root: Node, src: &str) -> String {
-    let mut result = String::new();
-    for node in root.children(&mut root.walk()) {
-        match node.grammar_name() {
-            "_Generic" => result += "_Generic",
-            "(" => result += "(",
-            ")" => result += ")",
-            "," => result += ", ",
-            ":" => result += ": ",
-            "default" => result += "default",
-            "type_descriptor" => {
-                let td = ast::handle_type_descriptor(&CTX, node, src);
-                result += spacing_utils::remove_pointer_spaces_owned(td).as_str();
-            },
-            "generic_association" => {
-                result += handle_generic_expression(node, src).as_str();
-            },
-            "comment" => {
-                let comment = ast::handle_comment(&CTX, node, src);
-                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
-            },
-            _ => {
-                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
-                    result += &expr;
-                } else {
-                    eprintln!(
-                        "You shouldn't be here (c generic_expression): {}: {}\n",
-                        node.grammar_name(),
-                        node.utf8_text(src.as_bytes()).unwrap_or("")
-                    );
-                    std::process::exit(1);
-                }
-            },
-        }
-    }
-    result
 }

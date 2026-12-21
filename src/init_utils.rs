@@ -585,7 +585,7 @@ pub fn should_split_struct_initializer_fields<'a>(
         if g == "initializer_pair" {
             for sub in ch.children(&mut ch.walk()) {
                 match sub.kind() {
-                    "subscript_designator" => has_subscript_designator = true,
+                    "subscript_designator" | "subscript_range_designator" => has_subscript_designator = true,
                     "field_designator" | ":" => has_field_designator = true,
                     _ => {}
                 }
@@ -717,7 +717,7 @@ pub fn should_split_struct_initializer_fields<'a>(
             let mut field_name: Option<&str> = None;
             for ch in parent.children(&mut parent.walk()) {
                 match ch.kind() {
-                    "subscript_designator" => return (false, None),
+                    "subscript_designator" | "subscript_range_designator" => return (false, None),
                     "field_designator" => {
                         for sub in ch.children(&mut ch.walk()) {
                             if matches!(sub.kind(), "field_identifier" | "identifier") {

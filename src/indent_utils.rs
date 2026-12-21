@@ -263,7 +263,7 @@ fn is_function_signature_header(line: &str) -> bool {
         .unwrap_or("");
     if matches!(
         first_w,
-        "if" | "else" | "for" | "while" | "do" | "switch" | "try" | "catch"
+        "if" | "else" | "for" | "while" | "do" | "switch" | "try" | "catch" | "__try" | "__except" | "__finally"
     ) {
         return false;
     }
@@ -325,7 +325,7 @@ fn is_single_line_self_contained_block(code: &str) -> bool {
     }
     if before.contains('(') && before.contains(')') {
         let first_w = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
-        if !matches!(first_w, "if" | "while" | "for" | "switch" | "catch") {
+        if !matches!(first_w, "if" | "while" | "for" | "switch" | "catch" | "__except") {
             return true;
         }
     }

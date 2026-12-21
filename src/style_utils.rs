@@ -163,6 +163,41 @@ fn split_keyword_to_newlines<'a>(line: &'a str, keyword: &str) -> Cow<'a, str> {
     }
 }
 
+fn split_brace_continuation_keywords<'a>(line: &'a str) -> Cow<'a, str> {
+    let mut current = split_keyword_to_newlines(line, "else");
+    let keywords: &[&str] = if line.contains("__") {
+        &["catch", "__except", "__finally"]
+    } else {
+        &["catch"]
+    };
+    for &kw in keywords {
+        match current {
+            Cow::Borrowed(b) => {
+                current = split_keyword_to_newlines(b, kw);
+            }
+            Cow::Owned(o) => {
+                let mut changed = false;
+                let mut parts = Vec::new();
+                for sub in o.split('\n') {
+                    match split_keyword_to_newlines(sub, kw) {
+                        Cow::Borrowed(sb) => parts.push(sb.to_string()),
+                        Cow::Owned(so) => {
+                            changed = true;
+                            parts.push(so);
+                        }
+                    }
+                }
+                current = if changed {
+                    Cow::Owned(parts.join("\n"))
+                } else {
+                    Cow::Owned(o)
+                };
+            }
+        }
+    }
+    current
+}
+
 fn find_allman_open_brace(line: &str) -> Option<usize> {
     if !line.contains('{') {
         return None;
@@ -273,24 +308,12 @@ fn format_to_allman(file: &mut String) {
                 raw_end = Some(end_pat);
                 continue;
             }
-            let s1 = split_keyword_to_newlines(line, "else");
-            match s1 {
-                Cow::Borrowed(b1) => match split_keyword_to_newlines(b1, "catch") {
-                    Cow::Borrowed(b2) => split_lines.push(Cow::Borrowed(b2)),
-                    Cow::Owned(o2) => {
-                        any_changed = true;
-                        for sub2 in o2.split('\n') {
-                            split_lines.push(Cow::Owned(sub2.to_string()));
-                        }
-                    }
-                },
-                Cow::Owned(o1) => {
+            match split_brace_continuation_keywords(line) {
+                Cow::Borrowed(b) => split_lines.push(Cow::Borrowed(b)),
+                Cow::Owned(o) => {
                     any_changed = true;
-                    for sub in o1.split('\n') {
-                        let s2 = split_keyword_to_newlines(sub, "catch");
-                        for sub2 in s2.split('\n') {
-                            split_lines.push(Cow::Owned(sub2.to_string()));
-                        }
+                    for sub in o.split('\n') {
+                        split_lines.push(Cow::Owned(sub.to_string()));
                     }
                 }
             }
@@ -398,23 +421,12 @@ fn format_to_stroustrup(file: &mut String) {
                 raw_end = Some(end_pat);
                 continue;
             }
-            match split_keyword_to_newlines(line, "else") {
-                Cow::Borrowed(b1) => match split_keyword_to_newlines(b1, "catch") {
-                    Cow::Borrowed(b2) => result_lines.push(Cow::Borrowed(b2)),
-                    Cow::Owned(o2) => {
-                        any_changed = true;
-                        for sub2 in o2.split('\n') {
-                            result_lines.push(Cow::Owned(sub2.to_string()));
-                        }
-                    }
-                },
-                Cow::Owned(o1) => {
+            match split_brace_continuation_keywords(line) {
+                Cow::Borrowed(b) => result_lines.push(Cow::Borrowed(b)),
+                Cow::Owned(o) => {
                     any_changed = true;
-                    for sub in o1.split('\n') {
-                        let s2 = split_keyword_to_newlines(sub, "catch");
-                        for sub2 in s2.split('\n') {
-                            result_lines.push(Cow::Owned(sub2.to_string()));
-                        }
+                    for sub in o.split('\n') {
+                        result_lines.push(Cow::Owned(sub.to_string()));
                     }
                 }
             }

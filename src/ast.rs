@@ -40,6 +40,38 @@ pub fn handle_attribute<'a>(root: Node, src: &'a str) -> &'a str {
     root.utf8_text(src.as_bytes()).unwrap_or("")
 }
 
+pub fn handle_attribute_declaration<'a>(root: Node, src: &'a str) -> &'a str {
+    handle_attribute(root, src)
+}
+
+pub fn handle_attribute_specifier<'a>(root: Node, src: &'a str) -> &'a str {
+    handle_attribute(root, src)
+}
+
+pub fn handle_ms_call_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+pub fn handle_ms_pointer_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+pub fn handle_ms_restrict_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+pub fn handle_ms_signed_ptr_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+pub fn handle_ms_unsigned_ptr_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
+pub fn handle_ms_unaligned_ptr_modifier<'a>(root: Node, src: &'a str) -> &'a str {
+    root.utf8_text(src.as_bytes()).unwrap_or("").trim()
+}
+
 pub fn handle_char_literal<'a>(root: Node, src: &'a str) -> &'a str {
     root.utf8_text(src.as_bytes()).unwrap_or("")
 }
@@ -385,6 +417,43 @@ pub fn handle_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 let throw_statement = lang_node(ctx, node, src);
                 let _ = write!(result, "\t{}\n", throw_statement);
             },
+            "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                let stmt = lang_node(ctx, node, src);
+                let _ = write!(result, "\t{}\n", stmt);
+            },
+            "seh_try_statement" => {
+                let mut seh_try = handle_seh_try_statement(ctx, node, src);
+                seh_try = spacing_utils::add_all_leading_tabs(&seh_try);
+                let _ = write!(result, "{}\n", seh_try);
+            },
+            "seh_leave_statement" => {
+                let seh_leave = handle_seh_leave_statement(ctx, node, src);
+                let _ = write!(result, "\t{}\n", seh_leave);
+            },
+            "linkage_specification" => {
+                let mut linkage = handle_linkage_specification(ctx, node, src);
+                linkage = spacing_utils::add_all_leading_tabs(&linkage);
+                let _ = write!(result, "{}\n", linkage);
+            },
+            "sized_type_specifier" => {
+                let sts = handle_sized_type_specifier(ctx, node, src);
+                let _ = write!(result, "\t{}\n", sts);
+            },
+            "concept_definition"
+            | "namespace_definition"
+            | "namespace_alias_definition"
+            | "template_declaration"
+            | "template_instantiation"
+            | "decltype"
+            | "dependent_type"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+                if L::IS_CPP =>
+            {
+                let item = spacing_utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", item);
+            },
             "attributed_statement" => {
                 let mut attributed_statement = handle_attributed_statement(ctx, node, src);
                 attributed_statement = spacing_utils::add_all_leading_tabs(&attributed_statement);
@@ -503,6 +572,11 @@ pub fn handle_declaration<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) -> 
             },
             "pointer_declarator" => Some(Cow::from(handle_pointer_declarator(ctx, node, src))),
             "array_declarator" => Some(Cow::from(handle_array_declarator(ctx, node, src))),
+            "attributed_declarator" => Some(Cow::from(handle_attributed_declarator(ctx, node, src))),
+            "ms_declspec_modifier" => Some(Cow::from(handle_ms_declspec_modifier(ctx, node, src))),
+            "ms_call_modifier" => Some(Cow::Borrowed(handle_ms_call_modifier(node, src))),
+            "gnu_asm_expression" => Some(Cow::Borrowed(handle_gnu_asm_expression(node, src))),
+            "extension_expression" => Some(Cow::Owned(handle_extension_expression(ctx, node, src))),
             "storage_class_specifier" => Some(Cow::from(handle_storage_class_specifier(ctx, node, src))),
             "explicit_function_specifier" => Some(Cow::from(lang_node(ctx, node, src))),
             "struct_specifier" => Some(Cow::from(handle_struct_specifier(ctx, node, src))),
@@ -547,7 +621,15 @@ pub fn handle_declaration<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) -> 
             "sizeof_expression" => Some(Cow::from(handle_sizeof_expression(ctx, node, src))),
             "offsetof_expression" => Some(Cow::from(handle_offsetof_expression(ctx, node, src))),
             "alignof_expression" => Some(Cow::from(handle_alignof_expression(ctx, node, src))),
-            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+            "generic_expression" => Some(Cow::Owned(handle_generic_expression(ctx, node, src))),
+            "fold_expression"
+            | "user_defined_literal"
+            | "requires_expression"
+            | "co_await_expression"
+            | "delete_expression"
+            | "parameter_pack_expansion"
+            | "destructor_name"
+            | "operator_name" => {
                 Some(Cow::from(lang_node(ctx, node, src)))
             },
             "initializer_list" => Some(Cow::from(handle_initializer_list(ctx, node, src))),
@@ -597,8 +679,12 @@ pub fn handle_declaration<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) -> 
                 None
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    Some(expr)
+                } else {
+                    eprintln!("You shouldn't be here (cpp declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         };
 
@@ -635,6 +721,42 @@ pub fn handle_function_definition<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                     result = spacing_utils::remove_reference_spaces(&result);
                 }
                 let _ = write!(result, "\n{}\n", compound_statement);
+            },
+            "try_statement" if L::IS_CPP => {
+                let try_statement = lang_node(ctx, node, src);
+                result.truncate(result.trim_end().len());
+                result = spacing_utils::remove_reference_spaces(&result);
+                let _ = write!(result, "\n{}\n", try_statement);
+            },
+            "attributed_declarator" => {
+                let attributed_declarator = handle_attributed_declarator(ctx, node, src);
+                let _ = write!(result, "{}\n", attributed_declarator);
+            },
+            "array_declarator" => {
+                let array_declarator = handle_array_declarator(ctx, node, src);
+                let _ = write!(result, "{}\n", array_declarator);
+            },
+            "ms_declspec_modifier" => {
+                let declspec = handle_ms_declspec_modifier(ctx, node, src);
+                let _ = write!(result, "{} ", declspec);
+            },
+            "ms_call_modifier" => {
+                let call_mod = handle_ms_call_modifier(node, src);
+                let _ = write!(result, "{} ", call_mod);
+            },
+            "decltype" if L::IS_CPP => {
+                let dt = lang_node(ctx, node, src);
+                let _ = write!(result, "{} ", dt);
+            },
+            "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                let item = lang_node(ctx, node, src);
+                let _ = write!(result, "{}\n", item);
             },
             "primitive_type" => {
                 let primitive_type = handle_primitive_type(node, src);
@@ -873,7 +995,19 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             "alignof_expression" => {
                 result = handle_alignof_expression(ctx, node, src);
             },
-            "generic_expression" | "fold_expression" | "user_defined_literal" | "requires_expression" => {
+            "generic_expression" => {
+                result = handle_generic_expression(ctx, node, src);
+            },
+            "extension_expression" => {
+                result = handle_extension_expression(ctx, node, src);
+            },
+            "fold_expression"
+            | "user_defined_literal"
+            | "requires_expression"
+            | "co_await_expression"
+            | "parameter_pack_expansion"
+            | "requires_clause"
+            | "template_function" => {
                 result = lang_node(ctx, node, src).into_owned();
             },
             "ERROR" => {
@@ -923,8 +1057,12 @@ pub fn handle_expression_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 }
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp expression_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp expression_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -948,9 +1086,9 @@ pub fn handle_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: &str) 
             "%=" => parts.push(Cow::Borrowed("%=")),
             "<<=" => parts.push(Cow::Borrowed("<<=")),
             ">>=" => parts.push(Cow::Borrowed(">>=")),
-            "&=" => parts.push(Cow::Borrowed("&=")),
-            "|=" => parts.push(Cow::Borrowed("|=")),
-            "^=" => parts.push(Cow::Borrowed("^=")),
+            "&=" | "and_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "|=" | "or_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "^=" | "xor_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
             "this" => parts.push(Cow::Borrowed("this")),
             "true" => parts.push(Cow::Borrowed("true")),
             "false" => parts.push(Cow::Borrowed("false")),
@@ -1081,8 +1219,12 @@ pub fn handle_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: &str) 
                 }
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp assignment_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp assignment_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1221,9 +1363,9 @@ pub fn handle_inner_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: 
             "*=" => parts.push(Cow::Borrowed("*=")),
             "/=" => parts.push(Cow::Borrowed("/=")),
             "%=" => parts.push(Cow::Borrowed("%=")),
-            "|=" => parts.push(Cow::Borrowed("|=")),
-            "&=" => parts.push(Cow::Borrowed("&=")),
-            "^=" => parts.push(Cow::Borrowed("^=")),
+            "|=" | "or_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "&=" | "and_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "^=" | "xor_eq" => parts.push(Cow::Borrowed(node.grammar_name())),
             ">>=" => parts.push(Cow::Borrowed(">>=")),
             "<<=" => parts.push(Cow::Borrowed("<<=")),
             "template_function" => {
@@ -1235,8 +1377,12 @@ pub fn handle_inner_assignment_expression<L: AstLang>(ctx: &L, root: Node, src: 
                 comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp inner_assignment_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp inner_assignment_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1532,6 +1678,53 @@ pub fn handle_inner_compound_statement<L: AstLang>(ctx: &L, root: Node, src: &st
                 let identifier = handle_identifier(ctx, node, src);
                 parts.push(Cow::from(format!("\t{}", identifier)));
             },
+            "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                let stmt = lang_node(ctx, node, src);
+                parts.push(Cow::from(format!("\t{}", stmt)));
+            },
+            "seh_try_statement" => {
+                let seh_try = spacing_utils::add_all_leading_tabs(&handle_seh_try_statement(ctx, node, src));
+                parts.push(Cow::from(seh_try));
+            },
+            "seh_leave_statement" => {
+                let seh_leave = handle_seh_leave_statement(ctx, node, src);
+                parts.push(Cow::from(format!("\t{}", seh_leave)));
+            },
+            "linkage_specification" => {
+                let linkage = spacing_utils::add_all_leading_tabs(&handle_linkage_specification(ctx, node, src));
+                parts.push(Cow::from(linkage));
+            },
+            "sized_type_specifier" => {
+                let sts = handle_sized_type_specifier(ctx, node, src);
+                parts.push(Cow::from(format!("\t{}", sts)));
+            },
+            "preproc_elif" => {
+                let preproc_elif = spacing_utils::add_all_leading_tabs(&handle_preproc_elif(ctx, node, src));
+                parts.push(Cow::from(preproc_elif));
+            },
+            "preproc_elifdef" => {
+                let preproc_elifdef = spacing_utils::add_all_leading_tabs(&handle_preproc_elifdef(ctx, node, src));
+                parts.push(Cow::from(preproc_elifdef));
+            },
+            "preproc_else" => {
+                let preproc_else = spacing_utils::add_all_leading_tabs(&handle_preproc_else(ctx, node, src));
+                parts.push(Cow::from(preproc_else));
+            },
+            "concept_definition"
+            | "namespace_definition"
+            | "namespace_alias_definition"
+            | "template_declaration"
+            | "template_instantiation"
+            | "decltype"
+            | "dependent_type"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+                if L::IS_CPP =>
+            {
+                let item = spacing_utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                parts.push(Cow::from(item));
+            },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
                 if let Some((else_out, new_idx)) = ast_utils::try_consume_error_else_macro_loop(ctx, &error, &children, idx, src) {
@@ -1668,8 +1861,12 @@ pub fn handle_call_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             },
             ";" => result += ";",
             _ => {
-                eprintln!("You shouldn't be here (cpp call_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp call_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1807,6 +2004,31 @@ pub fn handle_if_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 body_kind = kind;
                 body_str = ";".to_string();
             },
+            "try_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "seh_try_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_try_statement(ctx, node, src);
+            },
+            "seh_leave_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_leave_statement(ctx, node, src);
+            },
+            "case_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_case_statement(ctx, node, src);
+            },
+            "labeled_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_labeled_statement(ctx, node, src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp if_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -1923,6 +2145,31 @@ pub fn handle_else_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String 
                 seen_body = true;
                 body_kind = kind;
                 body_str = ";".to_string();
+            },
+            "try_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "seh_try_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_try_statement(ctx, node, src);
+            },
+            "seh_leave_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_leave_statement(ctx, node, src);
+            },
+            "case_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_case_statement(ctx, node, src);
+            },
+            "labeled_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_labeled_statement(ctx, node, src);
             },
             _ => {
                 eprintln!("You shouldn't be here (cpp else_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -2123,9 +2370,33 @@ pub fn handle_case_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
                     result += "\t;\n";
                 }
             },
+            "try_statement" if L::IS_CPP => {
+                let try_stmt = spacing_utils::add_all_leading_tabs(&lang_node(ctx, node, src));
+                let _ = write!(result, "{}\n", try_stmt);
+            },
+            "throw_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                let stmt = lang_node(ctx, node, src);
+                let _ = write!(result, "\t{}\n", stmt);
+            },
+            "seh_try_statement" => {
+                let seh_try = spacing_utils::add_all_leading_tabs(&handle_seh_try_statement(ctx, node, src));
+                let _ = write!(result, "{}\n", seh_try);
+            },
+            "seh_leave_statement" => {
+                let seh_leave = handle_seh_leave_statement(ctx, node, src);
+                let _ = write!(result, "\t{}\n", seh_leave);
+            },
+            "type_definition" => {
+                let td = handle_type_definition(ctx, node, src);
+                let _ = write!(result, "\t{}\n", td);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp case_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp case_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2271,6 +2542,31 @@ pub fn handle_while_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 seen_body = true;
                 body_kind = kind;
                 body_str = ";".to_string();
+            },
+            "try_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "seh_try_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_try_statement(ctx, node, src);
+            },
+            "seh_leave_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_leave_statement(ctx, node, src);
+            },
+            "case_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_case_statement(ctx, node, src);
+            },
+            "labeled_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_labeled_statement(ctx, node, src);
             },
             _ => {
                 eprintln!("You shouldn't be here (cpp while_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -2429,9 +2725,16 @@ pub fn handle_argument_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 let error = handle_error(ctx, node, src);
                 ast_utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
+            "compound_statement" => {
+                result += &handle_inner_compound_statement(ctx, node, src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2575,10 +2878,18 @@ pub fn handle_return_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             ";" => {
                 parts.push(Cow::Borrowed(";"));
             },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                let label = if L::IS_CPP { "cpp return_statement" } else { "c return statement" };
-                eprintln!("You shouldn't be here ({}): {}: {}\n", label, node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    let label = if L::IS_CPP { "cpp return_statement" } else { "c return statement" };
+                    eprintln!("You shouldn't be here ({}): {}: {}\n", label, node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2631,11 +2942,33 @@ pub fn handle_function_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                 result += " ";
             }
             result += &handle_noexcept(ctx, node, src);
-        } else if L::IS_CPP && (node.grammar_name() == "ref_qualifier" || node.grammar_name() == "requires_clause") {
+        } else if L::IS_CPP && (node.grammar_name() == "ref_qualifier" || node.grammar_name() == "requires_clause" || node.grammar_name() == "throw_specifier" || node.grammar_name() == "virtual_specifier") {
             if !result.is_empty() && !result.ends_with(' ') {
                 result += " ";
             }
             result += &lang_node(ctx, node, src);
+        } else if node.grammar_name() == "attributed_declarator" {
+            result += &handle_attributed_declarator(ctx, node, src);
+        } else if node.grammar_name() == "gnu_asm_expression" {
+            if !result.is_empty() && !result.ends_with(' ') {
+                result += " ";
+            }
+            result += handle_gnu_asm_expression(node, src);
+        } else if matches!(node.grammar_name(), "attribute_specifier" | "attribute_declaration" | "ms_call_modifier") {
+            let needs_space = !result.is_empty()
+                && !result.ends_with(' ')
+                && (node.grammar_name() == "ms_call_modifier"
+                    || node
+                        .prev_sibling()
+                        .map(|prev| prev.end_byte() < node.start_byte())
+                        .unwrap_or(true));
+            if needs_space {
+                result += " ";
+            }
+            result += handle_attribute(node, src).trim();
+            if node.grammar_name() == "ms_call_modifier" && node.next_sibling().is_some() {
+                result += " ";
+            }
         } else if node.child_count() == 0 {
             if !result.is_empty() && !result.ends_with(' ') && node.grammar_name() == "identifier" {
                 result += " ";
@@ -2671,6 +3004,42 @@ pub fn handle_function_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) ->
                     "variadic_parameter" => {
                         let variadic_parameter = handle_variadic_parameter(ctx, subnode, src);
                         temp += &variadic_parameter;
+                    },
+                    "attributed_declarator" => {
+                        temp += &handle_attributed_declarator(ctx, subnode, src);
+                    },
+                    "array_declarator" => {
+                        temp += &handle_array_declarator(ctx, subnode, src);
+                    },
+                    "function_declarator" => {
+                        temp += &handle_function_declarator(ctx, subnode, src);
+                    },
+                    "parameter_list" => {
+                        temp += &handle_parameter_list(ctx, subnode, src);
+                    },
+                    "primitive_type" => {
+                        temp += handle_primitive_type(subnode, src);
+                    },
+                    "type_qualifier" => {
+                        let _ = write!(temp, " {}", handle_type_qualifier(ctx, subnode, src));
+                    },
+                    "attribute_specifier" | "attribute_declaration" | "ms_call_modifier" => {
+                        let _ = write!(temp, "{} ", handle_attribute(subnode, src).trim());
+                    },
+                    "__attribute__" | "__attribute" => {
+                        temp += handle_attribute(subnode, src);
+                    },
+                    "argument_list" => {
+                        temp += &handle_argument_list(ctx, subnode, src);
+                    },
+                    "gnu_asm_expression" => {
+                        let _ = write!(temp, " {}", handle_gnu_asm_expression(subnode, src));
+                    },
+                    "call_expression" => {
+                        temp += &handle_call_expression(ctx, subnode, src);
+                    },
+                    "structured_binding_declarator" | "template_method" | "throw_specifier" | "virtual_specifier" if L::IS_CPP => {
+                        temp += &lang_node(ctx, subnode, src);
                     },
                     "comment" => {
                         let comment = handle_comment(ctx, subnode, src);
@@ -2752,8 +3121,30 @@ pub fn handle_pointer_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 result += &reference_declarator;
             },
             "ms_pointer_modifier" => {
-                let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                let modifier = handle_ms_pointer_modifier(node, src);
                 let _ = write!(result, " {}", modifier);
+            },
+            "ms_based_modifier" => {
+                let modifier = handle_ms_based_modifier(ctx, node, src);
+                let _ = write!(result, " {}", modifier);
+            },
+            "attributed_declarator" => {
+                let ad = handle_attributed_declarator(ctx, node, src);
+                let _ = write!(result, " {}", ad);
+            },
+            "primitive_type" => {
+                let pt = handle_primitive_type(node, src);
+                let _ = write!(result, " {}", pt);
+            },
+            "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                let item = lang_node(ctx, node, src);
+                let _ = write!(result, " {}", item);
             },
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
@@ -2931,11 +3322,17 @@ pub fn handle_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             "||" => parts.push(Cow::Borrowed("||")),
             "&" => parts.push(Cow::Borrowed("&")),
             "&&" => parts.push(Cow::Borrowed("&&")),
-            "^" => parts.push(Cow::Borrowed("^")),
+            "^" | "and" | "or" | "xor" | "bitand" | "bitor" | "not_eq" => {
+                parts.push(Cow::Borrowed(node.grammar_name()));
+            },
             ";" => parts.push(Cow::Borrowed(";")),
             _ => {
-                eprintln!("You shouldn't be here (cpp binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3081,15 +3478,21 @@ pub fn handle_inner_binary_expression<L: AstLang>(ctx: &L, root: Node, src: &str
             "||" => parts.push(Cow::Borrowed("||")),
             "&" => parts.push(Cow::Borrowed("&")),
             "&&" => parts.push(Cow::Borrowed("&&")),
-            "^" => parts.push(Cow::Borrowed("^")),
+            "^" | "and" | "or" | "xor" | "bitand" | "bitor" | "not_eq" => {
+                parts.push(Cow::Borrowed(node.grammar_name()));
+            },
             ";" => parts.push(Cow::Borrowed(";")),
             "ERROR" => {
                 let error = handle_error(ctx, node, src);
                 parts.push(Cow::from(error));
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp inner_binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp inner_binary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3136,6 +3539,24 @@ pub fn handle_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node, src: &st
             "pointer_type_declarator" if L::IS_CPP => {
                 let ptd = lang_node(ctx, node, src);
                 result += ptd.replacen("* ", "*", 1).as_str();
+            },
+            "attributed_declarator" => {
+                result += &handle_attributed_declarator(ctx, node, src);
+            },
+            "ms_call_modifier" => {
+                let _ = write!(result, "{} ", handle_ms_call_modifier(node, src));
+            },
+            "primitive_type" => {
+                result += handle_primitive_type(node, src);
+            },
+            "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                result += &lang_node(ctx, node, src);
             },
             "(" => result += "(",
             ")" => result += ")",
@@ -3306,8 +3727,12 @@ pub fn handle_parenthesized_expression<L: AstLang>(ctx: &L, root: Node, src: &st
             "(" => result += "(",
             ")" => result += ")",
             _ => {
-                eprintln!("You shouldn't be here (cpp parenthesized_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp parenthesized_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3399,8 +3824,12 @@ pub fn handle_pointer_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> 
                 ast_utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp pointer_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp pointer_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3523,6 +3952,28 @@ pub fn handle_parameter_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) 
             "attribute_specifier" | "attribute_declaration" => {
                 parts.push(Cow::Borrowed(handle_attribute(node, src)));
             },
+            "abstract_parenthesized_declarator" => {
+                parts.push(Cow::from(handle_abstract_parenthesized_declarator(ctx, node, src)));
+            },
+            "attributed_declarator" => {
+                parts.push(Cow::from(handle_attributed_declarator(ctx, node, src)));
+            },
+            "ms_declspec_modifier" => {
+                parts.push(Cow::from(handle_ms_declspec_modifier(ctx, node, src)));
+            },
+            "ms_call_modifier" => {
+                parts.push(Cow::Borrowed(handle_ms_call_modifier(node, src)));
+            },
+            "virtual" => parts.push(Cow::Borrowed("virtual")),
+            "decltype"
+            | "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
             "macro_type_specifier" if !L::IS_CPP => {
                 parts.push(lang_node(ctx, node, src));
             },
@@ -3639,8 +4090,12 @@ pub fn handle_subscript_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -
             },
             "this" if L::IS_CPP => result += "this",
             _ => {
-                eprintln!("You shouldn't be here (cpp subscript_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp subscript_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3733,8 +4188,12 @@ pub fn handle_field_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             ".*" => result += ".*",
             "->*" => result += "->*",
             _ => {
-                eprintln!("You shouldn't be here (cpp field_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp field_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -3912,8 +4371,12 @@ pub fn handle_cast_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 ast_utils::append_error_token(&mut result, &error, node.end_byte(), src);
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp cast_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp cast_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4087,9 +4550,19 @@ pub fn handle_init_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             "false" => parts.push(Cow::Borrowed("false")),
             "true" => parts.push(Cow::Borrowed("true")),
             "null" => parts.push(Cow::from(ctx.handle_null(node, src).to_string())),
+            "attributed_declarator" => {
+                parts.push(Cow::from(handle_attributed_declarator(ctx, node, src)));
+            },
+            "destructor_name" | "operator_name" if L::IS_CPP => {
+                parts.push(lang_node(ctx, node, src));
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp init_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp init_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4183,10 +4656,16 @@ pub fn handle_type_descriptor<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let placeholder_type_specifier = lang_node(ctx, node, src);
                 parts.push(Cow::from(placeholder_type_specifier.trim().to_string()));
             },
+            "abstract_parenthesized_declarator" => {
+                parts.push(Cow::from(handle_abstract_parenthesized_declarator(ctx, node, src)));
+            },
+            "attribute_specifier" | "attribute_declaration" => {
+                parts.push(Cow::Borrowed(handle_attribute(node, src)));
+            },
             "macro_type_specifier" if !L::IS_CPP => {
                 parts.push(lang_node(ctx, node, src));
             },
-            "ERROR" if !L::IS_CPP => {
+            "ERROR" => {
                 let error = handle_error(ctx, node, src);
                 parts.push(Cow::from(error));
             },
@@ -4427,8 +4906,15 @@ pub fn handle_initializer_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 }
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    if expr.contains('\n') {
+                        has_newline = true;
+                    }
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp initializer_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4479,13 +4965,21 @@ pub fn handle_sizeof_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 let call_expression = handle_call_expression(ctx, node, src);
                 let _ = write!(result, " {}", call_expression);
             },
-            "string_literal" if !L::IS_CPP => {
+            "string_literal" => {
                 let string_literal = handle_string_literal(ctx, node, src);
                 let _ = write!(result, " {}", string_literal);
             },
             _ => {
-                eprintln!("You shouldn't be here (cpp sizeof_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    if result == "sizeof" && !expr.starts_with('(') {
+                        let _ = write!(result, " {}", expr);
+                    } else {
+                        result += &expr;
+                    }
+                } else {
+                    eprintln!("You shouldn't be here (cpp sizeof_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4508,7 +5002,18 @@ pub fn handle_type_qualifier<'a, L: AstLang>(ctx: &L, root: Node, src: &'a str) 
             "restrict" => result = "restrict",
             "__restrict" => result = "__restrict",
             "__restrict__" => result = "__restrict__",
-            "_Atomic" if !L::IS_CPP => result = "_Atomic",
+            "_Atomic" => result = "_Atomic",
+            "_Nonnull" => result = "_Nonnull",
+            "_Nullable" => result = "_Nullable",
+            "_Null_unspecified" => result = "_Null_unspecified",
+            "_Noreturn" => result = "_Noreturn",
+            "noreturn" => result = "noreturn",
+            "__extension__" => result = "__extension__",
+            "__unaligned" => result = "__unaligned",
+            "_unaligned" => result = "_unaligned",
+            "alignas_qualifier" | "alignas_specifier" => {
+                return root.utf8_text(src.as_bytes()).unwrap_or("");
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp type_qualifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -4546,8 +5051,30 @@ pub fn handle_abstract_pointer_declarator<L: AstLang>(ctx: &L, root: Node, src: 
                 result += &inner;
             },
             "ms_pointer_modifier" => {
-                let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                let modifier = handle_ms_pointer_modifier(node, src);
                 let _ = write!(result, " {}", modifier);
+            },
+            "ms_based_modifier" => {
+                let modifier = handle_ms_based_modifier(ctx, node, src);
+                let _ = write!(result, " {}", modifier);
+            },
+            "attributed_declarator" => {
+                let ad = handle_attributed_declarator(ctx, node, src);
+                let _ = write!(result, " {}", ad);
+            },
+            "primitive_type" => {
+                let pt = handle_primitive_type(node, src);
+                let _ = write!(result, " {}", pt);
+            },
+            "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                let item = lang_node(ctx, node, src);
+                let _ = write!(result, " {}", item);
             },
             "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
@@ -4680,8 +5207,12 @@ pub fn handle_conditional_expression<L: AstLang>(ctx: &L, root: Node, src: &str)
             ":" => parts.push(Cow::Borrowed(":")),
             "?" => parts.push(Cow::Borrowed("?")),
             _ => {
-                eprintln!("You shouldn't be here (cpp conditional_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp conditional_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4794,9 +5325,15 @@ pub fn handle_unary_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "~" => result += "~",
             "-" => result += "-",
             "+" => result += "+",
+            "not" => result += "not ",
+            "compl" => result += "compl ",
             _ => {
-                eprintln!("You shouldn't be here (cpp unary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp unary_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -4877,17 +5414,41 @@ pub fn handle_array_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let error = handle_error(ctx, node, src);
                 parts.push(Cow::from(error));
             },
-            "type_qualifier" if !L::IS_CPP => {
+            "type_qualifier" => {
                 let type_qualifier = handle_type_qualifier(ctx, node, src);
                 parts.push(Cow::from(type_qualifier));
             },
-            "static" if !L::IS_CPP => parts.push(Cow::Borrowed("static")),
-            "*" if !L::IS_CPP => parts.push(Cow::Borrowed("*")),
+            "attributed_declarator" => {
+                parts.push(Cow::from(handle_attributed_declarator(ctx, node, src)));
+            },
+            "function_declarator" => {
+                parts.push(Cow::from(handle_function_declarator(ctx, node, src)));
+            },
+            "primitive_type" => {
+                parts.push(Cow::Borrowed(handle_primitive_type(node, src)));
+            },
+            "reference_declarator"
+            | "pointer_type_declarator"
+            | "structured_binding_declarator"
+            | "destructor_name"
+            | "operator_name"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
+            "static" => parts.push(Cow::Borrowed("static")),
+            "*" => parts.push(Cow::Borrowed("*")),
             "[" => parts.push(Cow::Borrowed("[")),
             "]" => parts.push(Cow::Borrowed("]")),
             _ => {
-                eprintln!("You shouldn't be here (cpp array_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp array_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -5088,6 +5649,22 @@ pub fn handle_labeled_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
                 }
             },
             ";" => result += ";",
+            "attributed_statement" => {
+                let attributed_statement = handle_attributed_statement(ctx, node, src);
+                let _ = write!(result, "{}{}", sep, attributed_statement);
+            },
+            "seh_try_statement" => {
+                let seh_try = handle_seh_try_statement(ctx, node, src);
+                let _ = write!(result, "{}{}", sep, seh_try);
+            },
+            "seh_leave_statement" => {
+                let seh_leave = handle_seh_leave_statement(ctx, node, src);
+                let _ = write!(result, "{}{}", sep, seh_leave);
+            },
+            "try_statement" | "throw_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                let stmt = lang_node(ctx, node, src);
+                let _ = write!(result, "{}{}", sep, stmt);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp labeled_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -5265,9 +5842,32 @@ pub fn handle_for_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
                 temp = "".to_string();
             },
             "for" => temp += "for ",
+            "seh_try_statement" => {
+                vec.push(Cow::from(handle_seh_try_statement(ctx, node, src)));
+            },
+            "seh_leave_statement" => {
+                vec.push(Cow::from(handle_seh_leave_statement(ctx, node, src)));
+            },
+            "case_statement" => {
+                vec.push(Cow::from(handle_case_statement(ctx, node, src)));
+            },
+            "labeled_statement" => {
+                vec.push(Cow::from(handle_labeled_statement(ctx, node, src)));
+            },
+            "try_statement" | "throw_statement" | "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                vec.push(lang_node(ctx, node, src));
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp for_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    if !reached_header_end {
+                        temp += &expr;
+                    } else {
+                        vec.push(expr);
+                    }
+                } else {
+                    eprintln!("You shouldn't be here (cpp for_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -5320,6 +5920,17 @@ pub fn handle_struct_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 }
             },
             "struct" => result += "struct",
+            "ms_declspec_modifier" => {
+                let _ = write!(result, " {}", handle_ms_declspec_modifier(ctx, node, src));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                ast_utils::append_error_token(&mut result, &err, node.end_byte(), src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp struct_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -5409,6 +6020,45 @@ pub fn handle_type_definition<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 let reference_declarator = lang_node(ctx, node, src);
                 result.truncate(result.trim_end().len());
                 let _ = write!(result, " {}", reference_declarator);
+            },
+            "attributed_declarator" => {
+                let ad = handle_attributed_declarator(ctx, node, src);
+                if result.ends_with(' ') || result.ends_with('*') || result.ends_with('&') {
+                    result += &ad;
+                } else {
+                    let _ = write!(result, " {}", ad);
+                }
+            },
+            "attribute_specifier" | "attribute_declaration" => {
+                let attr = handle_attribute(node, src);
+                if result.ends_with(' ') {
+                    let _ = write!(result, "{} ", attr);
+                } else {
+                    let _ = write!(result, " {}", attr);
+                }
+            },
+            "ms_declspec_modifier" => {
+                let ds = handle_ms_declspec_modifier(ctx, node, src);
+                if result.ends_with(' ') {
+                    let _ = write!(result, "{} ", ds);
+                } else {
+                    let _ = write!(result, " {}", ds);
+                }
+            },
+            "decltype" | "placeholder_type_specifier" if L::IS_CPP => {
+                let spec = lang_node(ctx, node, src);
+                let _ = write!(result, " {}", spec.trim());
+            },
+            "macro_type_specifier" if !L::IS_CPP => {
+                let mts = lang_node(ctx, node, src);
+                result += &mts;
+            },
+            "__extension__" => {
+                if result.is_empty() || result.ends_with(' ') {
+                    result += "__extension__ ";
+                } else {
+                    result += " __extension__";
+                }
             },
             ";" => result += ";",
             "," => result += ", ",
@@ -5570,6 +6220,18 @@ pub fn handle_field_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str)
                 pending_incomplete_decl = false;
                 let preproc_if = handle_preproc_if(ctx, node, src);
                 parts.push(Cow::from(preproc_if));
+            },
+            "preproc_elif" => {
+                pending_incomplete_decl = false;
+                parts.push(Cow::from(handle_preproc_elif(ctx, node, src)));
+            },
+            "preproc_elifdef" => {
+                pending_incomplete_decl = false;
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "preproc_else" => {
+                pending_incomplete_decl = false;
+                parts.push(Cow::from(handle_preproc_else(ctx, node, src)));
             },
             "preproc_def" => {
                 pending_incomplete_decl = false;
@@ -5907,9 +6569,22 @@ pub fn handle_field_declaration<L: AstLang>(ctx: &L, root: Node, src: &str) -> S
             },
             "=" => result += " = ",
             "," => result += ", ",
+            "attributed_declarator" => {
+                let _ = write!(result, "{} ", handle_attributed_declarator(ctx, node, src));
+            },
+            "ms_declspec_modifier" => {
+                let _ = write!(result, "{} ", handle_ms_declspec_modifier(ctx, node, src));
+            },
+            "operator_name" | "template_function" | "template_method" if L::IS_CPP => {
+                let _ = write!(result, "{} ", lang_node(ctx, node, src));
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp field_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    let _ = write!(result, "{} ", expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp field_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -5995,12 +6670,40 @@ pub fn handle_abstract_array_declarator<L: AstLang>(ctx: &L, root: Node, src: &s
                 let abstract_pointer_declarator = handle_abstract_pointer_declarator(ctx, node, src);
                 result += &abstract_pointer_declarator;
             },
+            "abstract_function_declarator" => {
+                result += &handle_abstract_function_declarator(ctx, node, src);
+            },
+            "abstract_reference_declarator" if L::IS_CPP => {
+                result += &lang_node(ctx, node, src);
+            },
+            "type_qualifier" => {
+                if !result.ends_with('[') && !result.ends_with(' ') {
+                    result.push(' ');
+                }
+                result += handle_type_qualifier(ctx, node, src);
+                result.push(' ');
+            },
+            "static" => {
+                if !result.ends_with('[') && !result.ends_with(' ') {
+                    result.push(' ');
+                }
+                result += "static ";
+            },
             "*" => result += "*",
             "[" => result += "[",
-            "]" => result += "]",
+            "]" => {
+                if result.ends_with(' ') {
+                    result.pop();
+                }
+                result += "]";
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp abstract_array_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp abstract_array_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -6033,6 +6736,9 @@ pub fn handle_sized_type_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -
                 } else {
                     parts.push(Cow::from(error));
                 }
+            },
+            "type_qualifier" => {
+                parts.push(Cow::Borrowed(handle_type_qualifier(ctx, node, src)));
             },
             _ => {
                 eprintln!("You shouldn't be here (cpp sized_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -6093,6 +6799,20 @@ pub fn handle_enum_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
             "enum" => result += "enum",
             "class" => result += " class",
             "struct" => result += " struct",
+            "attribute_specifier" | "attribute_declaration" => {
+                let _ = write!(result, " {}", handle_attribute(node, src));
+            },
+            "template_type" if L::IS_CPP => {
+                let _ = write!(result, " {}", lang_node(ctx, node, src));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                ast_utils::append_error_token(&mut result, &err, node.end_byte(), src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp enum_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -6133,6 +6853,20 @@ pub fn handle_union_specifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 }
             },
             "union" => result += "union",
+            "ms_declspec_modifier" => {
+                let _ = write!(result, " {}", handle_ms_declspec_modifier(ctx, node, src));
+            },
+            "template_type" | "base_class_clause" | "virtual_specifier" if L::IS_CPP => {
+                let _ = write!(result, " {}", lang_node(ctx, node, src));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => {
+                let err = handle_error(ctx, node, src);
+                ast_utils::append_error_token(&mut result, &err, node.end_byte(), src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp union_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -6189,6 +6923,27 @@ pub fn handle_enumerator_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
                 }
                 let preproc_ifdef = handle_preproc_ifdef(ctx, node, src);
                 parts.push(Cow::from(preproc_ifdef));
+            },
+            "preproc_elif" => {
+                if !temp.is_empty() {
+                    parts.push(Cow::from(temp));
+                    temp = String::new();
+                }
+                parts.push(Cow::from(handle_preproc_elif(ctx, node, src)));
+            },
+            "preproc_elifdef" => {
+                if !temp.is_empty() {
+                    parts.push(Cow::from(temp));
+                    temp = String::new();
+                }
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "preproc_else" => {
+                if !temp.is_empty() {
+                    parts.push(Cow::from(temp));
+                    temp = String::new();
+                }
+                parts.push(Cow::from(handle_preproc_else(ctx, node, src)));
             },
             "preproc_def" => {
                 if !temp.is_empty() {
@@ -6270,6 +7025,9 @@ pub fn handle_storage_class_specifier<'a, L: AstLang>(_ctx: &L, root: Node, src:
                 "__inline__" => result = "__inline__",
                 "_Thread_local" => result = "_Thread_local",
                 "thread_local" => result = "thread_local",
+                "__thread" => result = "__thread",
+                "__forceinline" => result = "__forceinline",
+                "constexpr" => result = "constexpr",
                 _ => {
                     eprintln!("You shouldn't be here (c storage_class_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                     std::process::exit(1);
@@ -6292,6 +7050,14 @@ pub fn handle_storage_class_specifier<'a, L: AstLang>(_ctx: &L, root: Node, src:
             "thread_local" => result += "thread_local ",
             "mutable" => result += "mutable ",
             "constexpr" => result += "constexpr ",
+            "consteval" => result += "consteval ",
+            "constinit" => result += "constinit ",
+            "auto" => result += "auto ",
+            "__thread" => result += "__thread ",
+            "__forceinline" => result += "__forceinline ",
+            "__inline" => result += "__inline ",
+            "__inline__" => result += "__inline__ ",
+            "_Thread_local" => result += "_Thread_local ",
             _ => {
                 eprintln!("You shouldn't be here (cpp storage_class_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -6464,6 +7230,36 @@ pub fn handle_preproc_ifdef<L: AstLang>(ctx: &L, root: Node, src: &str) -> Strin
             "preproc_elif" => {
                 let preproc_elif = handle_preproc_elif(ctx, node, src);
                 parts.push(Cow::from(preproc_elif));
+            },
+            "preproc_elifdef" => {
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "seh_try_statement" => {
+                parts.push(Cow::from(handle_seh_try_statement(ctx, node, src)));
+            },
+            "seh_leave_statement" => {
+                parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src)));
+            },
+            "primitive_type" => {
+                parts.push(Cow::Borrowed(handle_primitive_type(node, src)));
+            },
+            "sized_type_specifier" => {
+                parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src)));
+            },
+            "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "friend_declaration"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
             },
             "preproc_else" => {
                 let preproc_else = handle_preproc_else(ctx, node, src);
@@ -6772,6 +7568,45 @@ pub fn handle_preproc_if<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
                 let preproc_elif = handle_preproc_elif(ctx, node, src);
                 parts.push(Cow::from(preproc_elif));
             },
+            "preproc_elifdef" => {
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "char_literal" => {
+                let ch = handle_char_literal(node, src);
+                if !temp.is_empty() {
+                    temp += ch;
+                    parts.push(Cow::from(std::mem::take(&mut temp)));
+                } else {
+                    parts.push(Cow::Borrowed(ch));
+                }
+            },
+            "seh_try_statement" => {
+                parts.push(Cow::from(handle_seh_try_statement(ctx, node, src)));
+            },
+            "seh_leave_statement" => {
+                parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src)));
+            },
+            "primitive_type" => {
+                parts.push(Cow::Borrowed(handle_primitive_type(node, src)));
+            },
+            "sized_type_specifier" => {
+                parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src)));
+            },
+            "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "friend_declaration"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
             "preproc_defined" => {
                 let preproc_defined = handle_preproc_defined(ctx, node, src);
                 if !temp.is_empty() {
@@ -7002,6 +7837,40 @@ pub fn handle_preproc_else<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                 let preproc_elif = handle_preproc_elif(ctx, node, src);
                 parts.push(Cow::from(preproc_elif));
             },
+            "preproc_elifdef" => {
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "identifier" => {
+                parts.push(Cow::Borrowed(handle_identifier(ctx, node, src)));
+            },
+            "primitive_type" => {
+                parts.push(Cow::Borrowed(handle_primitive_type(node, src)));
+            },
+            "sized_type_specifier" => {
+                parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src)));
+            },
+            "seh_try_statement" => {
+                parts.push(Cow::from(handle_seh_try_statement(ctx, node, src)));
+            },
+            "seh_leave_statement" => {
+                parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src)));
+            },
+            "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "friend_declaration"
+            | "namespace_alias_definition"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
             "preproc_include" => {
                 let preproc_include = handle_preproc_include(node, src);
                 parts.push(Cow::from(preproc_include));
@@ -7183,8 +8052,12 @@ pub fn handle_comma_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             },
             "," => result += ", ",
             _ => {
-                eprintln!("You shouldn't be here (cpp comma_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp comma_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -7357,6 +8230,31 @@ pub fn handle_do_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
                     cond_parts.push(Cow::Owned(err));
                 }
             },
+            "seh_try_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_try_statement(ctx, node, src);
+            },
+            "seh_leave_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_seh_leave_statement(ctx, node, src);
+            },
+            "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = lang_node(ctx, node, src).into_owned();
+            },
+            "case_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_case_statement(ctx, node, src);
+            },
+            "labeled_statement" => {
+                seen_body = true;
+                body_kind = kind;
+                body_str = handle_labeled_statement(ctx, node, src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp do_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -7410,6 +8308,12 @@ pub fn handle_parameter_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> Stri
                 let variadic_parameter = handle_variadic_parameter(ctx, node, src);
                 result += &variadic_parameter;
             },
+            "identifier" => {
+                result += handle_identifier(ctx, node, src);
+            },
+            "compound_statement" => {
+                result += &handle_inner_compound_statement(ctx, node, src);
+            },
             "comment" => {
                 let comment = handle_comment(ctx, node, src);
                 comment_utils::append_param_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
@@ -7429,6 +8333,7 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
         match node.grammar_name() {
             "field_designator" => result += handle_field_designator(ctx, node, src).as_str(),
             "subscript_designator" => result += handle_subscript_designator(ctx, node, src).as_str(),
+            "subscript_range_designator" => result += handle_subscript_range_designator(ctx, node, src).as_str(),
             "identifier" => result += handle_identifier(ctx, node, src),
             "qualified_identifier" => result += &lang_node(ctx, node, src),
             "number_literal" => result += handle_number_literal(node, src),
@@ -7464,8 +8369,12 @@ pub fn handle_initializer_pair<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
             "=" => result += " = ",
             ":" => result += ": ",
             _ => {
-                eprintln!("You shouldn't be here (cpp initializer_pair): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp initializer_pair): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -7691,8 +8600,12 @@ pub fn handle_bitfield_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> Str
             ":" => result += ": ",
             "default" => result += "default",
             _ => {
-                eprintln!("You shouldn't be here (cpp bitfield_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp bitfield_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -7719,8 +8632,26 @@ pub fn handle_abstract_function_declarator<L: AstLang>(ctx: &L, root: Node, src:
                 let abstract_parenthesized_declarator = handle_abstract_parenthesized_declarator(ctx, node, src);
                 parts.push(Cow::from(abstract_parenthesized_declarator));
             },
+            "abstract_array_declarator" => {
+                parts.push(Cow::from(handle_abstract_array_declarator(ctx, node, src)));
+            },
+            "abstract_function_declarator" => {
+                parts.push(Cow::from(handle_abstract_function_declarator(ctx, node, src)));
+            },
+            "abstract_pointer_declarator" => {
+                parts.push(Cow::from(handle_abstract_pointer_declarator(ctx, node, src)));
+            },
+            "gnu_asm_expression" => {
+                parts.push(Cow::Borrowed(handle_gnu_asm_expression(node, src)));
+            },
             "noexcept" => parts.push(Cow::Owned(handle_noexcept(ctx, node, src))),
-            "ref_qualifier" | "requires_clause" if L::IS_CPP => {
+            "ref_qualifier"
+            | "requires_clause"
+            | "abstract_reference_declarator"
+            | "throw_specifier"
+            | "virtual_specifier"
+                if L::IS_CPP =>
+            {
                 parts.push(lang_node(ctx, node, src));
             },
             "mutable" => parts.push(Cow::Borrowed("mutable")),
@@ -7744,7 +8675,17 @@ pub fn handle_abstract_function_declarator<L: AstLang>(ctx: &L, root: Node, src:
         }
     }
     if L::IS_CPP {
-        parts.join(" ")
+        let mut out = String::new();
+        for part in parts {
+            if part.is_empty() {
+                continue;
+            }
+            if !out.is_empty() && !(out.ends_with(')') && (part.starts_with('(') || part.starts_with('['))) {
+                out.push(' ');
+            }
+            out.push_str(&part);
+        }
+        out
     } else {
         parts.join("")
     }
@@ -7766,9 +8707,15 @@ pub fn handle_abstract_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node,
                 let abstract_function_declarator = handle_abstract_function_declarator(ctx, node, src);
                 result += &abstract_function_declarator;
             },
-            "abstract_array_declarator" if !L::IS_CPP => {
+            "abstract_array_declarator" => {
                 let abstract_array_declarator = handle_abstract_array_declarator(ctx, node, src);
                 result += &abstract_array_declarator;
+            },
+            "abstract_parenthesized_declarator" => {
+                result += &handle_abstract_parenthesized_declarator(ctx, node, src);
+            },
+            "ms_call_modifier" => {
+                let _ = write!(result, "{} ", handle_ms_call_modifier(node, src));
             },
             "qualified_identifier" if L::IS_CPP => {
                 let qi = lang_node(ctx, node, src);
@@ -7777,6 +8724,21 @@ pub fn handle_abstract_parenthesized_declarator<L: AstLang>(ctx: &L, root: Node,
             "pointer_type_declarator" if L::IS_CPP => {
                 let ptd = lang_node(ctx, node, src);
                 result += ptd.replacen("* ", "*", 1).as_str();
+            },
+            "attributed_declarator" => {
+                result += &handle_attributed_declarator(ctx, node, src);
+            },
+            "primitive_type" => {
+                result += handle_primitive_type(node, src);
+            },
+            "destructor_name"
+            | "operator_name"
+            | "structured_binding_declarator"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                result += &lang_node(ctx, node, src);
             },
             "(" => result += "(",
             ")" => result += ")",
@@ -7902,6 +8864,35 @@ pub fn handle_preproc_elif<L: AstLang>(ctx: &L, root: Node, src: &str) -> String
             "preproc_if" => parts.push(Cow::from(handle_preproc_if(ctx, node, src))),
             "preproc_ifdef" => parts.push(Cow::from(handle_preproc_ifdef(ctx, node, src))),
             "preproc_elif" => parts.push(Cow::from(handle_preproc_elif(ctx, node, src))),
+            "preproc_elifdef" => parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src))),
+            "char_literal" => {
+                let ch = handle_char_literal(node, src);
+                if !temp.is_empty() {
+                    temp += ch;
+                    parts.push(Cow::from(std::mem::take(&mut temp)));
+                } else {
+                    parts.push(Cow::Borrowed(ch));
+                }
+            },
+            "primitive_type" => parts.push(Cow::Borrowed(handle_primitive_type(node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src))),
+            "seh_try_statement" => parts.push(Cow::from(handle_seh_try_statement(ctx, node, src))),
+            "seh_leave_statement" => parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src))),
+            "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "friend_declaration"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
             "preproc_function_def" => {
                 let (preproc_function_def, end_b) = preproc_utils::consume_define_node(node, src);
                 skip_until_byte = end_b;
@@ -8153,6 +9144,38 @@ pub fn handle_declaration_list<L: AstLang>(ctx: &L, root: Node, src: &str) -> St
                 let preproc_elif = handle_preproc_elif(ctx, node, src);
                 parts.push(Cow::from(preproc_elif));
             },
+            "preproc_elifdef" => {
+                parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src)));
+            },
+            "break_statement" => parts.push(Cow::Borrowed("break;")),
+            "continue_statement" => parts.push(Cow::Borrowed("continue;")),
+            "goto_statement" => parts.push(Cow::from(handle_goto_statement(ctx, node, src))),
+            "case_statement" => {
+                let mut cs = handle_case_statement(ctx, node, src);
+                cs = spacing_utils::remove_blank_lines(cs.split('\n').collect::<Vec<&str>>());
+                parts.push(Cow::from(cs));
+            },
+            "labeled_statement" => parts.push(Cow::from(handle_labeled_statement(ctx, node, src))),
+            "compound_statement" => parts.push(Cow::from(handle_compound_statement(ctx, node, src))),
+            "identifier" => parts.push(Cow::Borrowed(handle_identifier(ctx, node, src))),
+            "primitive_type" => parts.push(Cow::Borrowed(handle_primitive_type(node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src))),
+            "seh_try_statement" => parts.push(Cow::from(handle_seh_try_statement(ctx, node, src))),
+            "seh_leave_statement" => parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src))),
+            "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
             "preproc_else" => {
                 let preproc_else = handle_preproc_else(ctx, node, src);
                 parts.push(Cow::from(preproc_else));
@@ -8245,6 +9268,11 @@ pub fn handle_attributed_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -
             "attributed_statement" => stmt = handle_attributed_statement(ctx, node, src),
             "throw_statement" => stmt = lang_node(ctx, node, src).into_owned(),
             "try_statement" => stmt = lang_node(ctx, node, src).into_owned(),
+            "co_return_statement" | "co_yield_statement" if L::IS_CPP => {
+                stmt = lang_node(ctx, node, src).into_owned();
+            },
+            "seh_try_statement" => stmt = handle_seh_try_statement(ctx, node, src),
+            "seh_leave_statement" => stmt = handle_seh_leave_statement(ctx, node, src),
             ";" => {
                 if !stmt.ends_with(';') {
                     stmt += ";";
@@ -8301,6 +9329,10 @@ pub fn try_handle_common_expr<'a, L: AstLang>(ctx: &L, node: Node, src: &'a str)
         "compound_literal_expression" => Some(Cow::Owned(handle_compound_literal_expression(ctx, node, src))),
         "initializer_list" => Some(Cow::Owned(handle_initializer_list(ctx, node, src))),
         "preproc_defined" => Some(Cow::Owned(handle_preproc_defined(ctx, node, src))),
+        "extension_expression" => Some(Cow::Owned(handle_extension_expression(ctx, node, src))),
+        "gnu_asm_expression" => Some(Cow::Borrowed(handle_gnu_asm_expression(node, src))),
+        "generic_expression" => Some(Cow::Owned(handle_generic_expression(ctx, node, src))),
+        "noexcept" if L::IS_CPP => Some(Cow::Owned(handle_noexcept(ctx, node, src))),
         "qualified_identifier"
         | "template_type"
         | "template_function"
@@ -8311,8 +9343,9 @@ pub fn try_handle_common_expr<'a, L: AstLang>(ctx: &L, node: Node, src: &'a str)
         | "fold_expression"
         | "user_defined_literal"
         | "requires_expression"
+        | "requires_clause"
+        | "co_await_expression"
         | "parameter_pack_expansion"
-        | "generic_expression"
         | "decltype" => ctx.dispatch_node(node, src),
         "ERROR" => Some(Cow::Owned(handle_error(ctx, node, src))),
         _ => None,
@@ -8395,4 +9428,447 @@ pub fn handle_noexcept<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
         }
     }
     result
+}
+
+pub fn handle_generic_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "_Generic" => result += "_Generic",
+            "(" => result += "(",
+            ")" => result += ")",
+            "," => result += ", ",
+            ":" => result += ": ",
+            "default" => result += "default",
+            "type_descriptor" => {
+                let td = handle_type_descriptor(ctx, node, src);
+                result += spacing_utils::remove_pointer_spaces_owned(td).as_str();
+            },
+            "generic_association" => {
+                result += handle_generic_expression(ctx, node, src).as_str();
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!(
+                        "You shouldn't be here ({} generic_expression): {}: {}\n",
+                        L::LANG,
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    result
+}
+
+pub fn handle_extension_expression<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__extension__" => parts.push(Cow::Borrowed("__extension__")),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!(
+                        "You shouldn't be here ({} extension_expression): {}: {}\n",
+                        L::LANG,
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+pub fn handle_attributed_declarator<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "identifier" | "field_identifier" | "type_identifier" => {
+                parts.push(Cow::Borrowed(handle_identifier(ctx, node, src)));
+            },
+            "primitive_type" => parts.push(Cow::Borrowed(handle_primitive_type(node, src))),
+            "pointer_declarator" => parts.push(Cow::Owned(handle_pointer_declarator(ctx, node, src))),
+            "array_declarator" => parts.push(Cow::Owned(handle_array_declarator(ctx, node, src))),
+            "function_declarator" => parts.push(Cow::Owned(handle_function_declarator(ctx, node, src))),
+            "parenthesized_declarator" => parts.push(Cow::Owned(handle_parenthesized_declarator(ctx, node, src))),
+            "attributed_declarator" => parts.push(Cow::Owned(handle_attributed_declarator(ctx, node, src))),
+            "attribute_declaration" => parts.push(Cow::Borrowed(handle_attribute_declaration(node, src))),
+            "attribute_specifier" => parts.push(Cow::Borrowed(handle_attribute_specifier(node, src))),
+            "qualified_identifier"
+            | "pointer_type_declarator"
+            | "reference_declarator"
+            | "structured_binding_declarator"
+            | "destructor_name"
+            | "operator_name"
+            | "template_function"
+            | "template_method"
+                if L::IS_CPP =>
+            {
+                parts.push(lang_node(ctx, node, src));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => parts.push(Cow::Owned(handle_error(ctx, node, src))),
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} attributed_declarator): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    let mut joined = comment_utils::join_expr_parts(&parts);
+    joined = spacing_utils::remove_pointer_spaces_owned(joined);
+    if L::IS_CPP {
+        joined = spacing_utils::remove_reference_spaces_owned(joined);
+    }
+    joined
+}
+
+pub fn handle_subscript_range_designator<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    handle_subscript_designator(ctx, root, src)
+}
+
+pub fn handle_ms_declspec_modifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__declspec" => result += "__declspec",
+            "(" => result += "(",
+            ")" => result += ")",
+            "," => result += ", ",
+            "identifier" => result += handle_identifier(ctx, node, src),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = try_handle_common_expr(ctx, node, src) {
+                    result += &expr;
+                } else {
+                    result += node.utf8_text(src.as_bytes()).unwrap_or("");
+                }
+            },
+        }
+    }
+    result
+}
+
+pub fn handle_ms_based_modifier<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__based" => result += "__based",
+            "argument_list" => result += &handle_argument_list(ctx, node, src),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} ms_based_modifier): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    result
+}
+
+pub fn handle_seh_try_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__try" => parts.push(Cow::Borrowed("__try")),
+            "compound_statement" => {
+                parts.push(Cow::Owned(handle_inner_compound_statement(ctx, node, src)));
+            },
+            "seh_except_clause" => {
+                parts.push(Cow::Owned(handle_seh_except_clause(ctx, node, src)));
+            },
+            "seh_finally_clause" => {
+                parts.push(Cow::Owned(handle_seh_finally_clause(ctx, node, src)));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => parts.push(Cow::Owned(handle_error(ctx, node, src))),
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} seh_try_statement): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+pub fn handle_seh_except_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__except" => parts.push(Cow::Borrowed("__except")),
+            "parenthesized_expression" => {
+                parts.push(Cow::Owned(handle_parenthesized_expression(ctx, node, src)));
+            },
+            "compound_statement" => {
+                parts.push(Cow::Owned(handle_inner_compound_statement(ctx, node, src)));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => parts.push(Cow::Owned(handle_error(ctx, node, src))),
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} seh_except_clause): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+pub fn handle_seh_finally_clause<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__finally" => parts.push(Cow::Borrowed("__finally")),
+            "compound_statement" => {
+                parts.push(Cow::Owned(handle_inner_compound_statement(ctx, node, src)));
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "ERROR" => parts.push(Cow::Owned(handle_error(ctx, node, src))),
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} seh_finally_clause): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+pub fn handle_seh_leave_statement<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "__leave" => result += "__leave",
+            ";" => {
+                if !node.is_missing() {
+                    result += ";";
+                }
+            },
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} seh_leave_statement): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    if !result.ends_with(';') {
+        result.push(';');
+    }
+    result
+}
+
+pub fn handle_preproc_elifdef<L: AstLang>(ctx: &L, root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut temp = String::new();
+    let mut skip_until_byte: usize = 0;
+    for node in root.children(&mut root.walk()) {
+        if node.start_byte() < skip_until_byte {
+            continue;
+        }
+        match node.grammar_name() {
+            "#elifdef" => temp += "#elifdef ",
+            "#elifndef" => temp += "#elifndef ",
+            "\n" => (),
+            "identifier" => {
+                let identifier = handle_identifier(ctx, node, src);
+                if !temp.is_empty() {
+                    temp += identifier;
+                    parts.push(Cow::from(std::mem::take(&mut temp)));
+                } else {
+                    parts.push(Cow::Borrowed(identifier));
+                }
+            },
+            "preproc_def" => {
+                let (preproc_def, end_b) = preproc_utils::consume_define_node(node, src);
+                skip_until_byte = end_b;
+                parts.push(Cow::from(preproc_def));
+            },
+            "preproc_include" => parts.push(Cow::from(handle_preproc_include(node, src))),
+            "preproc_if" => parts.push(Cow::from(handle_preproc_if(ctx, node, src))),
+            "preproc_ifdef" => parts.push(Cow::from(handle_preproc_ifdef(ctx, node, src))),
+            "preproc_elif" => parts.push(Cow::from(handle_preproc_elif(ctx, node, src))),
+            "preproc_elifdef" => parts.push(Cow::from(handle_preproc_elifdef(ctx, node, src))),
+            "preproc_function_def" => {
+                let (preproc_function_def, end_b) = preproc_utils::consume_define_node(node, src);
+                skip_until_byte = end_b;
+                parts.push(Cow::from(preproc_function_def));
+            },
+            "preproc_else" => parts.push(Cow::from(handle_preproc_else(ctx, node, src))),
+            "preproc_call" => parts.push(Cow::from(handle_preproc_call(ctx, node, src))),
+            "expression_statement" => parts.push(Cow::from(handle_expression_statement(ctx, node, src))),
+            "declaration" => {
+                if let Some((recovered, end_b)) =
+                    ast_utils::try_recover_attributed_init_decl(ctx, node, root.end_byte(), src)
+                {
+                    skip_until_byte = end_b;
+                    parts.push(Cow::from(recovered));
+                } else {
+                    parts.push(Cow::from(handle_declaration(ctx, node, src)));
+                }
+            },
+            "field_declaration" => parts.push(Cow::from(format!("\t{}", handle_field_declaration(ctx, node, src)))),
+            "function_definition" => parts.push(Cow::from(handle_function_definition(ctx, node, src))),
+            "type_definition" => parts.push(Cow::from(handle_type_definition(ctx, node, src))),
+            "return_statement" => parts.push(Cow::from(handle_return_statement(ctx, node, src))),
+            "if_statement" => parts.push(Cow::from(handle_if_statement(ctx, node, src))),
+            "for_statement" => parts.push(Cow::from(handle_for_statement(ctx, node, src))),
+            "for_range_loop" => parts.push(Cow::from(lang_node(ctx, node, src))),
+            "while_statement" => parts.push(Cow::from(handle_while_statement(ctx, node, src))),
+            "do_statement" => parts.push(Cow::from(handle_do_statement(ctx, node, src))),
+            "switch_statement" => parts.push(Cow::from(handle_switch_statement(ctx, node, src))),
+            "case_statement" => {
+                let mut case_statement = handle_case_statement(ctx, node, src);
+                case_statement = spacing_utils::remove_blank_lines(case_statement.split('\n').collect::<Vec<&str>>());
+                parts.push(Cow::from(case_statement));
+            },
+            "compound_statement" => parts.push(Cow::from(handle_compound_statement(ctx, node, src))),
+            "break_statement" => parts.push(Cow::Borrowed("break;")),
+            "continue_statement" => parts.push(Cow::Borrowed("continue;")),
+            "goto_statement" => parts.push(Cow::from(handle_goto_statement(ctx, node, src))),
+            "labeled_statement" => parts.push(Cow::from(handle_labeled_statement(ctx, node, src))),
+            "attributed_statement" => parts.push(Cow::from(handle_attributed_statement(ctx, node, src))),
+            "seh_try_statement" => parts.push(Cow::from(handle_seh_try_statement(ctx, node, src))),
+            "seh_leave_statement" => parts.push(Cow::from(handle_seh_leave_statement(ctx, node, src))),
+            "primitive_type" => parts.push(Cow::Borrowed(handle_primitive_type(node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(handle_sized_type_specifier(ctx, node, src))),
+            "class_specifier" => parts.push(Cow::from(format!("{};", lang_node(ctx, node, src).trim_end()))),
+            "struct_specifier" => parts.push(Cow::from(format!("{};", handle_struct_specifier(ctx, node, src).trim_end()))),
+            "union_specifier" => parts.push(Cow::from(format!("{};", handle_union_specifier(ctx, node, src).trim_end()))),
+            "enum_specifier" => parts.push(Cow::from(format!("{};", handle_enum_specifier(ctx, node, src).trim_end()))),
+            "alias_declaration"
+            | "using_declaration"
+            | "template_declaration"
+            | "template_instantiation"
+            | "linkage_specification"
+            | "namespace_definition"
+            | "namespace_alias_definition"
+            | "static_assert_declaration"
+            | "co_return_statement"
+            | "co_yield_statement"
+            | "concept_definition"
+            | "decltype"
+            | "dependent_type"
+            | "friend_declaration"
+            | "placeholder_type_specifier"
+            | "qualified_identifier"
+            | "template_type"
+            | "throw_statement"
+            | "try_statement" => parts.push(lang_node(ctx, node, src)),
+            "access_specifier" => {
+                let access_specifier = lang_node(ctx, node, src);
+                if parts.len() > 1 {
+                    parts.push(Cow::from(format!("\n{}", access_specifier)));
+                } else {
+                    parts.push(Cow::from(access_specifier));
+                }
+            },
+            "enumerator" => parts.push(Cow::from(format!("\t{},", handle_enumerator(ctx, node, src)))),
+            "macro_type_specifier" if !L::IS_CPP => {
+                let macro_type_specifier = lang_node(ctx, node, src);
+                let has_semi = node
+                    .next_sibling()
+                    .map(|s| s.grammar_name() == ";" && !s.is_missing())
+                    .unwrap_or(false);
+                if has_semi {
+                    parts.push(Cow::Owned(format!("{};", macro_type_specifier)));
+                } else {
+                    parts.push(macro_type_specifier);
+                }
+            },
+            "ERROR" => parts.push(Cow::from(handle_error(ctx, node, src))),
+            "comment" => {
+                let comment = handle_comment(ctx, node, src);
+                if !temp.is_empty() {
+                    let _ = write!(temp, " {}", comment);
+                    parts.push(Cow::from(std::mem::take(&mut temp)));
+                } else {
+                    comment_utils::push_comment_to_parts(&mut parts, &comment, node.start_byte(), src, false);
+                }
+            },
+            "," | ";" | ":" => (),
+            "::" => {
+                if !node.is_missing() {
+                    parts.push(Cow::Borrowed("::"));
+                }
+            },
+            "}" => parts.push(Cow::Borrowed("}")),
+            _ => {
+                eprintln!(
+                    "You shouldn't be here ({} preproc_elifdef): {}: {}\n",
+                    L::LANG,
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    if !temp.is_empty() {
+        parts.push(Cow::from(temp));
+    }
+    parts.join("\n")
 }

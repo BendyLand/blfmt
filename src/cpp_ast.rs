@@ -26,8 +26,14 @@ impl ast::AstLang for CppAst {
             "alias_declaration" => Some(Cow::Owned(handle_alias_declaration(node, src))),
             "base_class_clause" => Some(Cow::Owned(handle_base_class_clause(node, src))),
             "class_specifier" => Some(Cow::Owned(handle_class_specifier(node, src))),
+            "co_await_expression" => Some(Cow::Owned(handle_co_await_expression(node, src))),
+            "co_return_statement" => Some(Cow::Owned(handle_co_return_statement(node, src))),
+            "co_yield_statement" => Some(Cow::Owned(handle_co_yield_statement(node, src))),
+            "compound_requirement" => Some(Cow::Owned(handle_compound_requirement(node, src))),
             "concept_definition" => Some(Cow::Owned(handle_concept_definition(node, src))),
             "condition_clause" => Some(Cow::Owned(handle_condition_clause(node, src))),
+            "constraint_conjunction" => Some(Cow::Owned(handle_constraint_conjunction(node, src))),
+            "constraint_disjunction" => Some(Cow::Owned(handle_constraint_disjunction(node, src))),
             "decltype" => Some(Cow::Owned(handle_decltype(node, src))),
             "default_method_clause" => Some(Cow::Owned(handle_default_method_clause(node, src))),
             "delete_expression" => Some(Cow::Owned(handle_delete_expression(node, src))),
@@ -40,11 +46,15 @@ impl ast::AstLang for CppAst {
             "fold_expression" => Some(Cow::Owned(handle_fold_expression(node, src))),
             "for_range_loop" => Some(Cow::Owned(handle_for_range_loop(node, src))),
             "friend_declaration" => Some(Cow::Owned(handle_friend_declaration(node, src))),
+            "generic_expression" => Some(Cow::Owned(ast::handle_generic_expression(&CTX, node, src))),
+            "lambda_default_capture" => Some(Cow::Borrowed(handle_lambda_default_capture(node, src))),
             "lambda_expression" => Some(Cow::Owned(handle_lambda_expression(node, src))),
             "linkage_specification" => Some(Cow::Owned(ast::handle_linkage_specification(&CTX, node, src))),
             "namespace_alias_definition" => Some(Cow::Owned(handle_namespace_alias_definition(node, src))),
             "namespace_definition" => Some(Cow::Owned(handle_namespace_definition(node, src))),
+            "new_declarator" => Some(Cow::Owned(handle_new_declarator(node, src))),
             "new_expression" => Some(Cow::Owned(handle_new_expression(node, src))),
+            "noexcept" => Some(Cow::Owned(ast::handle_noexcept(&CTX, node, src))),
             "operator_cast" => Some(Cow::Owned(handle_operator_cast(node, src))),
             "operator_name" => Some(Cow::Owned(handle_operator_name(node, src))),
             "optional_parameter_declaration" => Some(Cow::Owned(handle_optional_parameter_declaration(node, src))),
@@ -55,8 +65,10 @@ impl ast::AstLang for CppAst {
             "qualified_identifier" => Some(handle_qualified_identifier(node, src)),
             "ref_qualifier" => Some(Cow::Borrowed(handle_ref_qualifier(node, src))),
             "reference_declarator" => Some(Cow::Owned(handle_reference_declarator(node, src))),
+            "requirement_seq" => Some(Cow::Owned(handle_requirement_seq(node, src))),
             "requires_clause" => Some(Cow::Owned(handle_requires_clause(node, src))),
             "requires_expression" => Some(Cow::Owned(handle_requires_expression(node, src))),
+            "simple_requirement" => Some(Cow::Owned(handle_simple_requirement(node, src))),
             "static_assert_declaration" => Some(Cow::Owned(handle_static_assert_declaration(node, src))),
             "structured_binding_declarator" => Some(Cow::Owned(handle_structured_binding_declarator(node, src))),
             "subscript_argument_list" => Some(Cow::Owned(handle_subscript_argument_list(node, src))),
@@ -64,10 +76,13 @@ impl ast::AstLang for CppAst {
             "template_function" => Some(Cow::Owned(handle_template_function(node, src))),
             "template_instantiation" => Some(Cow::Owned(handle_template_instantiation(node, src))),
             "template_method" => Some(Cow::Owned(handle_template_method(node, src))),
+            "template_template_parameter_declaration" => Some(Cow::Owned(handle_template_template_parameter_declaration(node, src))),
             "template_type" => Some(Cow::Owned(handle_template_type(node, src))),
+            "throw_specifier" => Some(Cow::Owned(handle_throw_specifier(node, src))),
             "throw_statement" => Some(Cow::Owned(handle_throw_statement(node, src))),
             "trailing_return_type" => Some(Cow::Owned(handle_trailing_return_type(node, src))),
             "try_statement" => Some(Cow::Owned(handle_try_statement(node, src))),
+            "type_requirement" => Some(Cow::Owned(handle_type_requirement(node, src))),
             "using_declaration" => Some(Cow::Owned(handle_using_declaration(node, src))),
             "user_defined_literal" => Some(Cow::Borrowed(handle_user_defined_literal(node, src))),
             "variadic_parameter_declaration" => Some(Cow::Owned(handle_variadic_parameter_declaration(node, src))),
@@ -137,7 +152,23 @@ impl ast::AstLang for CppAst {
             "consteval" => *temp += " consteval",
             "override" => *temp += " override",
             "final" => *temp += " final",
-            "noexcept" => *temp += " noexcept",
+            "noexcept" => {
+                *temp += " ";
+                *temp += &ast::handle_noexcept(&CTX, subnode, src);
+            },
+            "virtual_specifier" => {
+                *temp += " ";
+                *temp += handle_virtual_specifier(subnode, src);
+            },
+            "throw_specifier" => {
+                let _ = write!(temp, " {}", handle_throw_specifier(subnode, src));
+            },
+            "template_method" => {
+                *temp += &handle_template_method(subnode, src);
+            },
+            "structured_binding_declarator" => {
+                *temp += &handle_structured_binding_declarator(subnode, src);
+            },
             "ref_qualifier" => {
                 *temp += " ";
                 *temp += handle_ref_qualifier(subnode, src);
@@ -404,6 +435,12 @@ pub fn traverse_cpp_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Sty
                 let _ = write!(result, "{}\n\n", preproc_elif);
                 last_group_kind = "preproc_elif";
             },
+            "preproc_elifdef" => {
+                if !last_group_kind.contains("preproc") { result += "\n"; }
+                let preproc_elifdef = ast::handle_preproc_elifdef(&CTX, child, src);
+                let _ = write!(result, "{}\n\n", preproc_elifdef);
+                last_group_kind = "preproc_elifdef";
+            },
             "preproc_function_def" => {
                 if !last_group_kind.is_empty()
                     && last_group_kind != "comment"
@@ -556,6 +593,66 @@ pub fn traverse_cpp_ast_with_width(ast_tree: &Tree, src: &str, style: utils::Sty
                 let _ = write!(result, "{}\n", goto_statement);
                 last_group_kind = "goto_statement";
             },
+            "case_statement" => {
+                let case_statement = ast::handle_case_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", case_statement);
+                last_group_kind = "case_statement";
+            },
+            "try_statement" => {
+                let try_statement = handle_try_statement(child, src);
+                let _ = write!(result, "{}\n\n", try_statement);
+                last_group_kind = "try_statement";
+            },
+            "throw_statement" => {
+                let throw_statement = handle_throw_statement(child, src);
+                let _ = write!(result, "{}\n", throw_statement);
+                last_group_kind = "throw_statement";
+            },
+            "co_return_statement" => {
+                let co_return_statement = handle_co_return_statement(child, src);
+                let _ = write!(result, "{}\n", co_return_statement);
+                last_group_kind = "co_return_statement";
+            },
+            "co_yield_statement" => {
+                let co_yield_statement = handle_co_yield_statement(child, src);
+                let _ = write!(result, "{}\n", co_yield_statement);
+                last_group_kind = "co_yield_statement";
+            },
+            "seh_try_statement" => {
+                let seh_try_statement = ast::handle_seh_try_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n\n", seh_try_statement);
+                last_group_kind = "seh_try_statement";
+            },
+            "seh_leave_statement" => {
+                let seh_leave_statement = ast::handle_seh_leave_statement(&CTX, child, src);
+                let _ = write!(result, "{}\n", seh_leave_statement);
+                last_group_kind = "seh_leave_statement";
+            },
+            "decltype" => {
+                let dt = handle_decltype(child, src);
+                let _ = write!(result, "{}\n", dt);
+                last_group_kind = "decltype";
+            },
+            "dependent_type" => {
+                let dt = handle_dependent_type(child, src);
+                let _ = write!(result, "{}\n", dt);
+                last_group_kind = "dependent_type";
+            },
+            "placeholder_type_specifier" => {
+                let pts = handle_placeholder_type_specifier(child, src);
+                let _ = write!(result, "{} ", pts.trim());
+                last_group_kind = "placeholder_type_specifier";
+            },
+            "qualified_identifier" => {
+                let qi = handle_qualified_identifier(child, src);
+                let _ = write!(result, "{}\n", qi);
+                last_group_kind = "qualified_identifier";
+            },
+            "template_type" => {
+                let tt = handle_template_type(child, src);
+                let _ = write!(result, "{}\n", tt);
+                last_group_kind = "template_type";
+            },
             "preproc_else" => {
                 let preproc_else = ast::handle_preproc_else(&CTX, child, src);
                 let _ = write!(result, "{}\n\n", preproc_else);
@@ -668,6 +765,8 @@ fn handle_using_declaration(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "using" => result += "using ",
             "namespace" => result += "namespace ",
+            "enum" => result += "enum ",
+            "typename" => result += "typename ",
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
                 result += &identifier;
@@ -676,6 +775,14 @@ fn handle_using_declaration(root: Node, src: &str) -> String {
                 let qualified_identifier = handle_qualified_identifier(node, src);
                 result += &qualified_identifier;
             },
+            "attribute_specifier" | "attribute_declaration" => {
+                let _ = write!(result, "{} ", ast::handle_attribute(node, src));
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            "," => result += ", ",
             ";" => result += ";",
             _ => {
                 eprintln!("Using declaration: {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -842,9 +949,82 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
                     vec.push(Cow::from(error));
                 }
             },
-            "placeholder_type_specifier" => temp += "auto ",
+            "placeholder_type_specifier" => {
+                let pts = handle_placeholder_type_specifier(node, src);
+                let _ = write!(temp, "{} ", pts.trim());
+            },
+            "init_statement" => {
+                let init_stmt = handle_init_statement(node, src);
+                temp += &init_stmt;
+                if !temp.ends_with(' ') {
+                    temp += " ";
+                }
+            },
+            "attributed_declarator" => {
+                let _ = write!(temp, "{} ", ast::handle_attributed_declarator(&CTX, node, src));
+            },
+            "array_declarator" => {
+                let _ = write!(temp, "{} ", ast::handle_array_declarator(&CTX, node, src));
+            },
+            "function_declarator" => {
+                let _ = write!(temp, "{} ", ast::handle_function_declarator(&CTX, node, src));
+            },
+            "parenthesized_declarator" => {
+                let _ = write!(temp, "{} ", ast::handle_parenthesized_declarator(&CTX, node, src));
+            },
+            "attribute_specifier" | "attribute_declaration" => {
+                let _ = write!(temp, "{} ", ast::handle_attribute(node, src));
+            },
+            "ms_declspec_modifier" => {
+                let _ = write!(temp, "{} ", ast::handle_ms_declspec_modifier(&CTX, node, src));
+            },
+            "storage_class_specifier" => {
+                let _ = write!(temp, "{} ", ast::handle_storage_class_specifier(&CTX, node, src));
+            },
+            "class_specifier" => {
+                let _ = write!(temp, "{} ", handle_class_specifier(node, src));
+            },
+            "struct_specifier" => {
+                let _ = write!(temp, "{} ", ast::handle_struct_specifier(&CTX, node, src));
+            },
+            "union_specifier" => {
+                let _ = write!(temp, "{} ", ast::handle_union_specifier(&CTX, node, src));
+            },
+            "enum_specifier" => {
+                let _ = write!(temp, "{} ", ast::handle_enum_specifier(&CTX, node, src));
+            },
+            "decltype" => {
+                let _ = write!(temp, "{} ", handle_decltype(node, src));
+            },
+            "dependent_type" => {
+                let _ = write!(temp, "{} ", handle_dependent_type(node, src));
+            },
+            "destructor_name" => {
+                let _ = write!(temp, "{} ", handle_destructor_name(node, src));
+            },
+            "operator_name" => {
+                let _ = write!(temp, "{} ", handle_operator_name(node, src));
+            },
+            "virtual" => temp += "virtual ",
+            "try_statement" => vec.push(Cow::from(handle_try_statement(node, src))),
+            "throw_statement" => vec.push(Cow::from(handle_throw_statement(node, src))),
+            "co_return_statement" => vec.push(Cow::from(handle_co_return_statement(node, src))),
+            "co_yield_statement" => vec.push(Cow::from(handle_co_yield_statement(node, src))),
+            "seh_try_statement" => vec.push(Cow::from(ast::handle_seh_try_statement(&CTX, node, src))),
+            "seh_leave_statement" => vec.push(Cow::from(ast::handle_seh_leave_statement(&CTX, node, src))),
+            "case_statement" => vec.push(Cow::from(ast::handle_case_statement(&CTX, node, src))),
+            "labeled_statement" => vec.push(Cow::from(ast::handle_labeled_statement(&CTX, node, src))),
             ":" => temp += ": ",
-            ";" => temp += "; ",
+            ";" => {
+                if !reached_compound {
+                    if !temp.trim_end().ends_with(';') {
+                        temp.truncate(temp.trim_end().len());
+                        temp += "; ";
+                    }
+                } else {
+                    vec.push(Cow::Borrowed(";"));
+                }
+            },
             "(" => temp += "(",
             ")" => {
                 reached_compound = true;
@@ -857,8 +1037,16 @@ fn handle_for_range_loop(root: Node, src: &str) -> String {
             },
             "for" => temp += "for ",
             _ => {
-                eprintln!("You shouldn't be here (cpp for_range_loop): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    if !reached_compound {
+                        let _ = write!(temp, "{} ", expr);
+                    } else {
+                        vec.push(expr);
+                    }
+                } else {
+                    eprintln!("You shouldn't be here (cpp for_range_loop): {} : {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -922,6 +1110,14 @@ fn handle_qualified_identifier<'a>(root: Node, src: &'a str) -> Cow<'a, str> {
             "dependent_name" => {
                 let dependent_name = handle_dependent_name(node, src);
                 result += &dependent_name;
+            },
+            "decltype" => {
+                let dt = handle_decltype(node, src);
+                result += &dt;
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             "pointer_type_declarator" => {
                 let ptd = handle_pointer_type_declarator(node, src);
@@ -1063,9 +1259,17 @@ fn handle_template_argument_list(root: Node, src: &str) -> String {
             "<" => result += "<",
             ">" => result += ">",
             "," => result += ", ",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp template_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp template_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1199,8 +1403,12 @@ fn handle_condition_clause(root: Node, src: &str) -> String {
             "null" => result += handle_null(node, src),
             "this" => result += "this",
             _ => {
-                eprintln!("You shouldn't be here (cpp condition_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp condition_clause): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1275,6 +1483,10 @@ fn handle_subscript_argument_list(root: Node, src: &str) -> String {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 result += &initializer_list;
             },
+            "template_method" => {
+                result += &handle_template_method(node, src);
+            },
+            "..." => result += "...",
             "concatenated_string" => {
                 let concatenated_string = ast::handle_concatenated_string(&CTX, node, src);
                 result += &concatenated_string;
@@ -1313,9 +1525,17 @@ fn handle_subscript_argument_list(root: Node, src: &str) -> String {
             "," => result += ", ",
             "[" => result += "[",
             "]" => result += "]",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp subscript_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp subscript_argument_list): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -1390,6 +1610,14 @@ fn handle_field_initializer(root: Node, src: &str) -> String {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 result += &initializer_list;
             },
+            "template_method" => {
+                result += &handle_template_method(node, src);
+            },
+            "..." => result += "...",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp field_initializer): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -1438,6 +1666,30 @@ fn handle_reference_declarator(root: Node, src: &str) -> String {
                 let structured_binding_declarator = handle_structured_binding_declarator(node, src);
                 result += &structured_binding_declarator;
             },
+            "attributed_declarator" => {
+                result += &ast::handle_attributed_declarator(&CTX, node, src);
+            },
+            "destructor_name" => {
+                result += &handle_destructor_name(node, src);
+            },
+            "operator_name" => {
+                result += &handle_operator_name(node, src);
+            },
+            "pointer_type_declarator" => {
+                result += &handle_pointer_type_declarator(node, src);
+            },
+            "primitive_type" => {
+                result += ast::handle_primitive_type(node, src);
+            },
+            "reference_declarator" => {
+                result += &handle_reference_declarator(node, src);
+            },
+            "template_function" => {
+                result += &handle_template_function(node, src);
+            },
+            "template_method" => {
+                result += &handle_template_method(node, src);
+            },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
                 result += &error;
@@ -1459,6 +1711,11 @@ fn handle_abstract_reference_declarator(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "&" => result += "&",
             "&&" => result += "&&",
+            "abstract_reference_declarator" => result += &handle_abstract_reference_declarator(node, src),
+            "abstract_pointer_declarator" => result += &ast::handle_abstract_pointer_declarator(&CTX, node, src),
+            "abstract_function_declarator" => result += &ast::handle_abstract_function_declarator(&CTX, node, src),
+            "abstract_array_declarator" => result += &ast::handle_abstract_array_declarator(&CTX, node, src),
+            "abstract_parenthesized_declarator" => result += &ast::handle_abstract_parenthesized_declarator(&CTX, node, src),
             _ => {
                 eprintln!("You shouldn't be here (cpp abstract_reference_declarator): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -1499,6 +1756,17 @@ fn handle_class_specifier(root: Node, src: &str) -> String {
             "alignas_qualifier" | "alignas_specifier" => {
                 let alignas = ast::handle_alignas_qualifier(&CTX, node, src);
                 let _ = write!(result, " {}", alignas);
+            },
+            "ms_declspec_modifier" => {
+                let _ = write!(result, " {}", ast::handle_ms_declspec_modifier(&CTX, node, src));
+            },
+            "ERROR" => {
+                let err = ast::handle_error(&CTX, node, src);
+                ast_utils::append_error_token(&mut result, &err, node.end_byte(), src);
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             "field_declaration_list" => {
                 let field_declaration_list = ast::handle_field_declaration_list(&CTX, node, src);
@@ -1565,8 +1833,32 @@ fn handle_template_declaration(root: Node, src: &str) -> String {
             },
             "requires_clause" => {
                 let requires_clause = handle_requires_clause(node, src);
-                let _ = write!(result, "{} ", requires_clause);
+                let newline_after = node
+                    .next_sibling()
+                    .map(|n| n.start_position().row > node.end_position().row)
+                    .unwrap_or(false);
+                if newline_after {
+                    let _ = write!(result, "{}\n", requires_clause);
+                } else {
+                    let _ = write!(result, "{} ", requires_clause);
+                }
             },
+            "union_specifier" => {
+                let union_specifier = ast::handle_union_specifier(&CTX, node, src);
+                let _ = write!(result, "{};", union_specifier.trim_end());
+            },
+            "enum_specifier" => {
+                let enum_specifier = ast::handle_enum_specifier(&CTX, node, src);
+                let _ = write!(result, "{};", enum_specifier.trim_end());
+            },
+            "decltype" => result += &handle_decltype(node, src),
+            "dependent_type" => result += &handle_dependent_type(node, src),
+            "identifier" => result += ast::handle_identifier(&CTX, node, src),
+            "placeholder_type_specifier" => result += handle_placeholder_type_specifier(node, src).trim(),
+            "primitive_type" => result += ast::handle_primitive_type(node, src),
+            "qualified_identifier" => result += &handle_qualified_identifier(node, src),
+            "sized_type_specifier" => result += &ast::handle_sized_type_specifier(&CTX, node, src),
+            "template_type" => result += &handle_template_type(node, src),
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
                 comment_utils::append_comment_to_result(&mut result, &comment, node.start_byte(), src, "", "\n", true);
@@ -1609,6 +1901,14 @@ fn handle_template_parameter_list(root: Node, src: &str) -> String {
             "optional_parameter_declaration" => {
                 let optional_parameter_declaration = handle_optional_parameter_declaration(node, src);
                 result += &optional_parameter_declaration;
+            },
+            "template_template_parameter_declaration" => {
+                let ttpd = handle_template_template_parameter_declaration(node, src);
+                result += &ttpd;
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             "<" => result += "<",
             ">" => result += ">",
@@ -1659,17 +1959,40 @@ fn handle_access_specifier(root: Node, src: &str) -> String {
 
 fn handle_try_statement(root: Node, src: &str) -> String {
     let mut parts = Vec::<Cow<'_, str>>::new();
+    let mut has_init_list = false;
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "try" => parts.push(Cow::Borrowed("try")),
+            "field_initializer_list" => {
+                has_init_list = true;
+                let fil = handle_field_initializer_list(node, src);
+                if let Some(last) = parts.last_mut() {
+                    *last = Cow::Owned(format!("{}\n{}\n", last, fil.trim_end()));
+                } else {
+                    parts.push(Cow::Owned(format!("{}\n", fil.trim_end())));
+                }
+            },
             "compound_statement" => {
                 let compound_statement = ast::handle_compound_statement(&CTX, node, src);
-                parts.push(Cow::from(compound_statement));
-            }
+                if has_init_list {
+                    if let Some(last) = parts.last_mut() {
+                        *last = Cow::Owned(format!("{}{}", last, compound_statement));
+                    } else {
+                        parts.push(Cow::from(compound_statement));
+                    }
+                    has_init_list = false;
+                } else {
+                    parts.push(Cow::from(compound_statement));
+                }
+            },
             "catch_clause" => {
                 let catch_clause = handle_catch_clause(node, src);
                 parts.push(Cow::from(catch_clause));
-            }
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp try_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -1730,6 +2053,15 @@ fn handle_lambda_expression(root: Node, src: &str) -> String {
             "attribute_specifier" | "attribute_declaration" => {
                 parts.push(Cow::Borrowed(ast::handle_attribute(node, src)));
             },
+            "requires_clause" => {
+                parts.push(Cow::Owned(handle_requires_clause(node, src)));
+            },
+            "throw_specifier" => {
+                parts.push(Cow::Owned(handle_throw_specifier(node, src)));
+            },
+            "mutable" | "constexpr" | "consteval" | "static" => {
+                parts.push(Cow::Borrowed(node.grammar_name()));
+            },
             "comment" => {
                 let comment = ast::handle_comment(&CTX, node, src);
                 comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
@@ -1759,9 +2091,13 @@ fn handle_lambda_capture_specifier(root: Node, src: &str) -> String {
                 let identifier = ast::handle_identifier(&CTX, node, src);
                 result += &identifier;
             },
-            "lambda_default_capture" => {
-                result += node.utf8_text(src.as_bytes()).unwrap_or("=");
+            "qualified_identifier" => {
+                result += &handle_qualified_identifier(node, src);
             },
+            "lambda_default_capture" => {
+                result += handle_lambda_default_capture(node, src);
+            },
+            "..." => result += "...",
             "init_declarator" => {
                 result += ast::handle_init_declarator(&CTX, node, src).as_str();
             },
@@ -1828,6 +2164,7 @@ fn handle_nested_namespace_specifier(root: Node, src: &str) -> String {
                 let nested = handle_nested_namespace_specifier(node, src);
                 result += &nested;
             },
+            "inline" => result += "inline ",
             "::" => {
                 if node.is_missing() {
                     if !result.is_empty() && !result.ends_with(' ') {
@@ -1867,6 +2204,15 @@ fn handle_alias_declaration(root: Node, src: &str) -> String {
             },
             "attribute_specifier" | "attribute_declaration" => {
                 parts.push(Cow::Borrowed(ast::handle_attribute(node, src)));
+            },
+            "requires_clause" => {
+                parts.push(Cow::Owned(handle_requires_clause(node, src)));
+            },
+            "throw_specifier" => {
+                parts.push(Cow::Owned(handle_throw_specifier(node, src)));
+            },
+            "mutable" | "constexpr" | "consteval" | "static" => {
+                parts.push(Cow::Borrowed(node.grammar_name()));
             },
             _ => {
                 eprintln!("You shouldn't be here (cpp alias_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -1922,11 +2268,51 @@ fn handle_new_expression(root: Node, src: &str) -> String {
                 result += &argument_list;
             },
             "new_declarator" => {
-                result += node.utf8_text(src.as_bytes()).unwrap_or("");
+                result += &handle_new_declarator(node, src);
+            },
+            "class_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &handle_class_specifier(node, src);
+            },
+            "struct_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &ast::handle_struct_specifier(&CTX, node, src);
+            },
+            "union_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &ast::handle_union_specifier(&CTX, node, src);
+            },
+            "enum_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &ast::handle_enum_specifier(&CTX, node, src);
+            },
+            "sized_type_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &ast::handle_sized_type_specifier(&CTX, node, src);
+            },
+            "decltype" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &handle_decltype(node, src);
+            },
+            "dependent_type" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += &handle_dependent_type(node, src);
+            },
+            "placeholder_type_specifier" => {
+                if result.ends_with(')') { result.push(' '); }
+                result += handle_placeholder_type_specifier(node, src).trim();
             },
             "initializer_list" => {
                 let initializer_list = ast::handle_initializer_list(&CTX, node, src);
                 result += &initializer_list;
+            },
+            "template_method" => {
+                result += &handle_template_method(node, src);
+            },
+            "..." => result += "...",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => {
                 eprintln!("You shouldn't be here (cpp new_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -1944,6 +2330,13 @@ fn handle_namespace_definition(root: Node, src: &str) -> String {
         match node.grammar_name() {
             "inline" => temp += "inline ",
             "namespace" => temp += "namespace ",
+            "attribute_declaration" | "attribute_specifier" => {
+                let _ = write!(temp, "{} ", ast::handle_attribute(node, src));
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut temp, &comment, node.start_byte(), node.end_byte(), src);
+            },
             "identifier" => {
                 let identifier = ast::handle_identifier(&CTX, node, src);
                 temp += &identifier;
@@ -2038,9 +2431,17 @@ fn handle_static_assert_declaration(root: Node, src: &str) -> String {
             ")" => result += ")",
             "," => result += ", ",
             ";" => result += ";",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp static_assert_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp static_assert_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2071,6 +2472,30 @@ fn handle_placeholder_type_specifier(root: Node, src: &str) -> String {
                 let decltype = handle_decltype(node, src);
                 result += &decltype;
             },
+            "class_specifier" => {
+                let _ = write!(result, "{} ", handle_class_specifier(node, src));
+            },
+            "struct_specifier" => {
+                let _ = write!(result, "{} ", ast::handle_struct_specifier(&CTX, node, src));
+            },
+            "union_specifier" => {
+                let _ = write!(result, "{} ", ast::handle_union_specifier(&CTX, node, src));
+            },
+            "enum_specifier" => {
+                let _ = write!(result, "{} ", ast::handle_enum_specifier(&CTX, node, src));
+            },
+            "dependent_type" => {
+                let _ = write!(result, "{} ", handle_dependent_type(node, src));
+            },
+            "placeholder_type_specifier" => {
+                let _ = write!(result, "{} ", handle_placeholder_type_specifier(node, src).trim());
+            },
+            "primitive_type" => {
+                let _ = write!(result, "{} ", ast::handle_primitive_type(node, src));
+            },
+            "sized_type_specifier" => {
+                let _ = write!(result, "{} ", ast::handle_sized_type_specifier(&CTX, node, src));
+            },
             "auto" => result += "auto ",
             _ => {
                 eprintln!("You shouldn't be here (cpp placeholder_type_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -2092,6 +2517,18 @@ fn handle_variadic_parameter_declaration(root: Node, src: &str) -> String {
             "primitive_type" => parts.push(Cow::from(ast::handle_primitive_type(node, src).to_string())),
             "reference_declarator" => parts.push(Cow::from(handle_reference_declarator(node, src))),
             "pointer_declarator" => parts.push(Cow::from(ast::handle_pointer_declarator(&CTX, node, src))),
+            "attribute_specifier" | "attribute_declaration" => parts.push(Cow::Borrowed(ast::handle_attribute(node, src))),
+            "ms_declspec_modifier" => parts.push(Cow::from(ast::handle_ms_declspec_modifier(&CTX, node, src))),
+            "class_specifier" => parts.push(Cow::from(handle_class_specifier(node, src))),
+            "struct_specifier" => parts.push(Cow::from(ast::handle_struct_specifier(&CTX, node, src))),
+            "union_specifier" => parts.push(Cow::from(ast::handle_union_specifier(&CTX, node, src))),
+            "enum_specifier" => parts.push(Cow::from(ast::handle_enum_specifier(&CTX, node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(ast::handle_sized_type_specifier(&CTX, node, src))),
+            "storage_class_specifier" => parts.push(Cow::from(ast::handle_storage_class_specifier(&CTX, node, src))),
+            "decltype" => parts.push(Cow::from(handle_decltype(node, src))),
+            "dependent_type" => parts.push(Cow::from(handle_dependent_type(node, src))),
+            "placeholder_type_specifier" => parts.push(Cow::from(handle_placeholder_type_specifier(node, src).trim().to_string())),
+            "virtual" => parts.push(Cow::Borrowed("virtual")),
             "variadic_declarator" => {
                 let vd = handle_variadic_declarator(node, src);
                 if vd.starts_with("...") && !parts.is_empty() {
@@ -2175,6 +2612,9 @@ fn handle_base_class_clause(root: Node, src: &str) -> String {
             "decltype" => {
                 parts.push(Cow::from(handle_decltype(node, src)));
             },
+            "attribute_declaration" | "attribute_specifier" => {
+                parts.push(Cow::Borrowed(ast::handle_attribute(node, src)));
+            },
             "..." => parts.push(Cow::Borrowed("...")),
             ":" => parts.push(Cow::Borrowed(":")),
             "," => parts.push(Cow::Borrowed(",")),
@@ -2217,8 +2657,12 @@ fn handle_parameter_pack_expansion(root: Node, src: &str) -> String {
             },
             "..." => result += "...",
             _ => {
-                eprintln!("You shouldn't be here (cpp parameter_pack_expansion): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp parameter_pack_expansion): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2236,6 +2680,14 @@ fn handle_optional_type_parameter_declaration(root: Node, src: &str) -> String {
             "primitive_type" => parts.push(Cow::from(ast::handle_primitive_type(node, src).to_string())),
             "typename" => parts.push(Cow::Borrowed("typename")),
             "class" => parts.push(Cow::Borrowed("class")),
+            "class_specifier" => parts.push(Cow::from(handle_class_specifier(node, src))),
+            "struct_specifier" => parts.push(Cow::from(ast::handle_struct_specifier(&CTX, node, src))),
+            "union_specifier" => parts.push(Cow::from(ast::handle_union_specifier(&CTX, node, src))),
+            "enum_specifier" => parts.push(Cow::from(ast::handle_enum_specifier(&CTX, node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(ast::handle_sized_type_specifier(&CTX, node, src))),
+            "decltype" => parts.push(Cow::from(handle_decltype(node, src))),
+            "dependent_type" => parts.push(Cow::from(handle_dependent_type(node, src))),
+            "placeholder_type_specifier" => parts.push(Cow::from(handle_placeholder_type_specifier(node, src).trim().to_string())),
             "=" => parts.push(Cow::Borrowed("=")),
             _ => {
                 eprintln!("You shouldn't be here (cpp optional_type_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -2282,9 +2734,17 @@ fn handle_decltype(root: Node, src: &str) -> String {
             "auto" => result += "auto",
             "(" => result += "(",
             ")" => result += ")",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp decltype): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp decltype): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2351,6 +2811,9 @@ fn handle_friend_declaration(root: Node, src: &str) -> String {
                 result += &function_definition;
             },
             "friend" => result += "friend ",
+            "constexpr" => result += "constexpr ",
+            "consteval" => result += "consteval ",
+            "inline" => result += "inline ",
             "class" => result += "class ",
             "struct" => result += "struct ",
             "union" => result += "union ",
@@ -2394,8 +2857,28 @@ fn handle_pointer_type_declarator(root: Node, src: &str) -> String {
                 let _ = write!(result, " {}", type_qualifier);
             },
             "ms_pointer_modifier" => {
-                let modifier = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
+                let modifier = ast::handle_ms_pointer_modifier(node, src);
                 let _ = write!(result, " {}", modifier);
+            },
+            "ms_based_modifier" => {
+                let modifier = ast::handle_ms_based_modifier(&CTX, node, src);
+                let _ = write!(result, " {}", modifier);
+            },
+            "array_declarator" => {
+                let ad = ast::handle_array_declarator(&CTX, node, src);
+                let _ = write!(result, " {}", ad);
+            },
+            "attributed_declarator" => {
+                let ad = ast::handle_attributed_declarator(&CTX, node, src);
+                let _ = write!(result, " {}", ad);
+            },
+            "primitive_type" => {
+                let pt = ast::handle_primitive_type(node, src);
+                let _ = write!(result, " {}", pt);
+            },
+            "reference_declarator" => {
+                let rd = handle_reference_declarator(node, src);
+                let _ = write!(result, " {}", rd);
             },
             "ERROR" => {
                 let error = ast::handle_error(&CTX, node, src);
@@ -2454,15 +2937,34 @@ fn handle_optional_parameter_declaration(root: Node, src: &str) -> String {
             "requires_expression" => parts.push(Cow::from(handle_requires_expression(node, src))),
             "parenthesized_expression" => parts.push(Cow::from(ast::handle_parenthesized_expression(&CTX, node, src))),
             "attribute_specifier" | "attribute_declaration" => parts.push(Cow::Borrowed(ast::handle_attribute(node, src))),
+            "attributed_declarator" => parts.push(Cow::from(ast::handle_attributed_declarator(&CTX, node, src))),
+            "ms_declspec_modifier" => parts.push(Cow::from(ast::handle_ms_declspec_modifier(&CTX, node, src))),
+            "class_specifier" => parts.push(Cow::from(handle_class_specifier(node, src))),
+            "union_specifier" => parts.push(Cow::from(ast::handle_union_specifier(&CTX, node, src))),
+            "storage_class_specifier" => parts.push(Cow::from(ast::handle_storage_class_specifier(&CTX, node, src))),
+            "decltype" => parts.push(Cow::from(handle_decltype(node, src))),
+            "placeholder_type_specifier" => parts.push(Cow::from(handle_placeholder_type_specifier(node, src).trim().to_string())),
+            "destructor_name" => parts.push(Cow::from(handle_destructor_name(node, src))),
+            "operator_name" => parts.push(Cow::from(handle_operator_name(node, src))),
+            "structured_binding_declarator" => parts.push(Cow::from(handle_structured_binding_declarator(node, src))),
+            "virtual" => parts.push(Cow::Borrowed("virtual")),
             "null" => parts.push(Cow::from(handle_null(node, src).to_string())),
             "this" => parts.push(Cow::Borrowed("this")),
             "ERROR" => parts.push(Cow::from(ast::handle_error(&CTX, node, src))),
             "=" => parts.push(Cow::Borrowed("=")),
             "true" => parts.push(Cow::Borrowed("true")),
             "false" => parts.push(Cow::Borrowed("false")),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp optional_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp optional_parameter_declaration): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2520,8 +3022,12 @@ fn handle_explicit_function_specifier(root: Node, src: &str) -> String {
             "true" => result += "true",
             "false" => result += "false",
             _ => {
-                eprintln!("You shouldn't be here (cpp explicit_function_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!("You shouldn't be here (cpp explicit_function_specifier): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2619,6 +3125,23 @@ fn handle_template_instantiation(root: Node, src: &str) -> String {
             "function_declarator" => parts.push(Cow::from(ast::handle_function_declarator(&CTX, node, src))),
             "pointer_declarator" => parts.push(Cow::from(ast::handle_pointer_declarator(&CTX, node, src))),
             "reference_declarator" => parts.push(Cow::from(handle_reference_declarator(node, src))),
+            "array_declarator" => parts.push(Cow::from(ast::handle_array_declarator(&CTX, node, src))),
+            "attributed_declarator" => parts.push(Cow::from(ast::handle_attributed_declarator(&CTX, node, src))),
+            "parenthesized_declarator" => parts.push(Cow::from(ast::handle_parenthesized_declarator(&CTX, node, src))),
+            "structured_binding_declarator" => parts.push(Cow::from(handle_structured_binding_declarator(node, src))),
+            "attribute_declaration" | "attribute_specifier" => parts.push(Cow::Borrowed(ast::handle_attribute(node, src))),
+            "ms_declspec_modifier" => parts.push(Cow::from(ast::handle_ms_declspec_modifier(&CTX, node, src))),
+            "storage_class_specifier" => parts.push(Cow::from(ast::handle_storage_class_specifier(&CTX, node, src))),
+            "sized_type_specifier" => parts.push(Cow::from(ast::handle_sized_type_specifier(&CTX, node, src))),
+            "union_specifier" => parts.push(Cow::from(ast::handle_union_specifier(&CTX, node, src))),
+            "enum_specifier" => parts.push(Cow::from(ast::handle_enum_specifier(&CTX, node, src))),
+            "decltype" => parts.push(Cow::from(handle_decltype(node, src))),
+            "dependent_type" => parts.push(Cow::from(handle_dependent_type(node, src))),
+            "placeholder_type_specifier" => parts.push(Cow::from(handle_placeholder_type_specifier(node, src).trim().to_string())),
+            "destructor_name" => parts.push(Cow::from(handle_destructor_name(node, src))),
+            "operator_name" => parts.push(Cow::from(handle_operator_name(node, src))),
+            "template_function" => parts.push(Cow::from(handle_template_function(node, src))),
+            "virtual" => parts.push(Cow::Borrowed("virtual")),
             ";" => parts.push(Cow::Borrowed(";")),
             _ => {
                 eprintln!("You shouldn't be here (cpp template_instantiation): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
@@ -2647,8 +3170,12 @@ fn handle_delete_expression(root: Node, src: &str) -> String {
             "parenthesized_expression" => { let _ = write!(result, " {}", ast::handle_parenthesized_expression(&CTX, node, src)); },
             "this" => result += " this",
             _ => {
-                eprintln!("You shouldn't be here (cpp delete_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    let _ = write!(result, " {}", expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp delete_expression): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2668,9 +3195,17 @@ fn handle_throw_statement(root: Node, src: &str) -> String {
             "new_expression" => parts.push(Cow::from(handle_new_expression(node, src))),
             "binary_expression" => parts.push(Cow::from(ast::handle_binary_expression(&CTX, node, src))),
             ";" => parts.push(Cow::Borrowed(";")),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
-                eprintln!("You shouldn't be here (cpp throw_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
-                std::process::exit(1);
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!("You shouldn't be here (cpp throw_statement): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
+                    std::process::exit(1);
+                }
             },
         }
     }
@@ -2719,6 +3254,46 @@ fn handle_operator_cast(root: Node, src: &str) -> String {
                 }
             },
             "operator" => result += "operator",
+            "virtual" => result += "virtual ",
+            "abstract_array_declarator" => result += &ast::handle_abstract_array_declarator(&CTX, node, src),
+            "abstract_parenthesized_declarator" => result += &ast::handle_abstract_parenthesized_declarator(&CTX, node, src),
+            "attribute_declaration" | "attribute_specifier" => {
+                let _ = write!(result, " {}", ast::handle_attribute(node, src));
+            },
+            "ms_declspec_modifier" => {
+                let _ = write!(result, " {}", ast::handle_ms_declspec_modifier(&CTX, node, src));
+            },
+            "ERROR" => {
+                let err = ast::handle_error(&CTX, node, src);
+                ast_utils::append_error_token(&mut result, &err, node.end_byte(), src);
+            },
+            "storage_class_specifier" => {
+                let _ = write!(result, " {}", ast::handle_storage_class_specifier(&CTX, node, src));
+            },
+            "class_specifier" => {
+                let _ = write!(result, " {}", handle_class_specifier(node, src));
+            },
+            "struct_specifier" => {
+                let _ = write!(result, " {}", ast::handle_struct_specifier(&CTX, node, src));
+            },
+            "union_specifier" => {
+                let _ = write!(result, " {}", ast::handle_union_specifier(&CTX, node, src));
+            },
+            "enum_specifier" => {
+                let _ = write!(result, " {}", ast::handle_enum_specifier(&CTX, node, src));
+            },
+            "sized_type_specifier" => {
+                let _ = write!(result, " {}", ast::handle_sized_type_specifier(&CTX, node, src));
+            },
+            "decltype" => {
+                let _ = write!(result, " {}", handle_decltype(node, src));
+            },
+            "dependent_type" => {
+                let _ = write!(result, " {}", handle_dependent_type(node, src));
+            },
+            "placeholder_type_specifier" => {
+                let _ = write!(result, " {}", handle_placeholder_type_specifier(node, src).trim());
+            },
             _ => {
                 eprintln!("You shouldn't be here (cpp operator_cast): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -2759,6 +3334,14 @@ fn handle_dependent_type(root: Node, src: &str) -> String {
             "qualified_identifier" => result += &handle_qualified_identifier(node, src),
             "template_type" => result += handle_template_type(node, src).as_str(),
             "dependent_type" => result += handle_dependent_type(node, src).as_str(),
+            "class_specifier" => result += handle_class_specifier(node, src).as_str(),
+            "struct_specifier" => result += ast::handle_struct_specifier(&CTX, node, src).as_str(),
+            "union_specifier" => result += ast::handle_union_specifier(&CTX, node, src).as_str(),
+            "enum_specifier" => result += ast::handle_enum_specifier(&CTX, node, src).as_str(),
+            "sized_type_specifier" => result += ast::handle_sized_type_specifier(&CTX, node, src).as_str(),
+            "primitive_type" => result += ast::handle_primitive_type(node, src),
+            "decltype" => result += handle_decltype(node, src).as_str(),
+            "placeholder_type_specifier" => result += handle_placeholder_type_specifier(node, src).trim(),
             _ => {
                 eprintln!("You shouldn't be here (cpp dependent_type): {}: {}\n", node.grammar_name(), node.utf8_text(src.as_bytes()).unwrap_or(""));
                 std::process::exit(1);
@@ -2823,7 +3406,8 @@ fn handle_fold_expression(root: Node, src: &str) -> String {
             ".*" | "->*" => inner.push(g.to_string()),
             "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "=" | "<" | ">" | "<<" | ">>"
             | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<=" | ">>="
-            | "==" | "!=" | "<=" | ">=" | "&&" | "||" => {
+            | "==" | "!=" | "<=" | ">=" | "&&" | "||"
+            | "and" | "or" | "xor" | "bitand" | "bitor" | "not_eq" | "and_eq" | "or_eq" | "xor_eq" => {
                 inner.push(g.to_string());
             },
             "comment" => {
@@ -2874,6 +3458,12 @@ fn handle_requires_clause(root: Node, src: &str) -> String {
     for node in root.children(&mut root.walk()) {
         match node.grammar_name() {
             "requires" => parts.push(Cow::Borrowed("requires")),
+            "constraint_conjunction" => parts.push(Cow::Owned(handle_constraint_conjunction(node, src))),
+            "constraint_disjunction" => parts.push(Cow::Owned(handle_constraint_disjunction(node, src))),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
             _ => {
                 if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
                     parts.push(expr);
@@ -2883,7 +3473,7 @@ fn handle_requires_clause(root: Node, src: &str) -> String {
             },
         }
     }
-    parts.join(" ")
+    comment_utils::join_expr_parts(&parts)
 }
 
 fn handle_requires_expression(root: Node, src: &str) -> String {
@@ -2901,15 +3491,13 @@ fn handle_requires_expression(root: Node, src: &str) -> String {
                 }
             },
             "requirement_seq" => {
-                let raw = node.utf8_text(src.as_bytes()).unwrap_or("").trim();
-                if !raw.contains('\n') {
-                    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-                    result += " ";
-                    result += &collapsed;
-                } else {
-                    result += " ";
-                    result += raw;
-                }
+                let seq = handle_requirement_seq(node, src);
+                result += " ";
+                result += &seq;
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
             },
             _ => {
                 result += " ";
@@ -2946,6 +3534,435 @@ fn handle_lambda_capture_initializer(root: Node, src: &str) -> String {
         }
     }
     result
+}
+
+fn handle_co_await_expression(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "co_await" => parts.push(Cow::Borrowed("co_await")),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp co_await_expression): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+fn handle_co_return_statement(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "co_return" => parts.push(Cow::Borrowed("co_return")),
+            ";" => parts.push(Cow::Borrowed(";")),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp co_return_statement): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    let result = comment_utils::join_expr_parts(&parts);
+    spacing_utils::remove_unnecessary_spaces(&result)
+}
+
+fn handle_co_yield_statement(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "co_yield" => parts.push(Cow::Borrowed("co_yield")),
+            ";" => parts.push(Cow::Borrowed(";")),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    parts.push(expr);
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp co_yield_statement): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    let result = comment_utils::join_expr_parts(&parts);
+    spacing_utils::remove_unnecessary_spaces(&result)
+}
+
+fn handle_constraint_conjunction(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    let mut in_parens = false;
+    let mut paren_buf = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "&&" | "and" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "(" => {
+                in_parens = true;
+                paren_buf.push('(');
+            },
+            ")" => {
+                paren_buf.push(')');
+                in_parens = false;
+                parts.push(Cow::Owned(std::mem::take(&mut paren_buf)));
+            },
+            "constraint_conjunction" => {
+                let s = handle_constraint_conjunction(node, src);
+                if in_parens { paren_buf += &s; } else { parts.push(Cow::Owned(s)); }
+            },
+            "constraint_disjunction" => {
+                let s = handle_constraint_disjunction(node, src);
+                if in_parens { paren_buf += &s; } else { parts.push(Cow::Owned(s)); }
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    if in_parens {
+                        paren_buf += &expr;
+                    } else {
+                        parts.push(expr);
+                    }
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp constraint_conjunction): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+fn handle_constraint_disjunction(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    let mut in_parens = false;
+    let mut paren_buf = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "||" | "or" => parts.push(Cow::Borrowed(node.grammar_name())),
+            "(" => {
+                in_parens = true;
+                paren_buf.push('(');
+            },
+            ")" => {
+                paren_buf.push(')');
+                in_parens = false;
+                parts.push(Cow::Owned(std::mem::take(&mut paren_buf)));
+            },
+            "constraint_conjunction" => {
+                let s = handle_constraint_conjunction(node, src);
+                if in_parens { paren_buf += &s; } else { parts.push(Cow::Owned(s)); }
+            },
+            "constraint_disjunction" => {
+                let s = handle_constraint_disjunction(node, src);
+                if in_parens { paren_buf += &s; } else { parts.push(Cow::Owned(s)); }
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    if in_parens {
+                        paren_buf += &expr;
+                    } else {
+                        parts.push(expr);
+                    }
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp constraint_disjunction): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+fn handle_simple_requirement(root: Node, src: &str) -> String {
+    ast::handle_expression_statement(&CTX, root, src)
+}
+
+fn handle_type_requirement(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "typename" => result += "typename ",
+            "identifier" | "type_identifier" => result += ast::handle_identifier(&CTX, node, src),
+            "qualified_identifier" => result += &handle_qualified_identifier(node, src),
+            "template_type" => result += &handle_template_type(node, src),
+            ";" => result += ";",
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here (cpp type_requirement): {}: {}\n",
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    result
+}
+
+fn handle_compound_requirement(root: Node, src: &str) -> String {
+    let mut expr_part = String::new();
+    let mut has_noexcept = false;
+    let mut trailing = String::new();
+    let mut has_semi = false;
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "{" | "}" => {},
+            "noexcept" => has_noexcept = true,
+            "trailing_return_type" => trailing = handle_trailing_return_type(node, src),
+            ";" => has_semi = true,
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut expr_part, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    expr_part += &expr;
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp compound_requirement): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    let mut out = if expr_part.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{ {} }}", expr_part)
+    };
+    if has_noexcept {
+        out += " noexcept";
+    }
+    if !trailing.is_empty() {
+        let _ = write!(out, " {}", trailing);
+    }
+    if has_semi {
+        out.push(';');
+    }
+    out
+}
+
+fn handle_requirement_seq(root: Node, src: &str) -> String {
+    let single_line = root.start_position().row == root.end_position().row;
+    let mut items = Vec::<String>::new();
+    let mut pending_type_req = false;
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "{" | "}" => {},
+            "type_requirement" => {
+                let tr = handle_type_requirement(node, src);
+                pending_type_req = !tr.ends_with(';');
+                items.push(tr);
+            },
+            "compound_requirement" => {
+                pending_type_req = false;
+                items.push(handle_compound_requirement(node, src));
+            },
+            "expression_statement" | "simple_requirement" => {
+                let sr = handle_simple_requirement(node, src);
+                if pending_type_req && sr.trim() == ";" {
+                    if let Some(last) = items.last_mut() {
+                        last.push(';');
+                    }
+                    pending_type_req = false;
+                } else {
+                    pending_type_req = false;
+                    items.push(sr);
+                }
+            },
+            ";" => {
+                if pending_type_req {
+                    if let Some(last) = items.last_mut() {
+                        last.push(';');
+                    }
+                    pending_type_req = false;
+                }
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                items.push(comment);
+            },
+            "ERROR" => {
+                pending_type_req = false;
+                items.push(ast::handle_error(&CTX, node, src));
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here (cpp requirement_seq): {}: {}\n",
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    if items.is_empty() {
+        return "{}".to_string();
+    }
+    let has_line_comment_or_nl = items.iter().any(|it| it.contains('\n') || it.contains("//"));
+    if single_line && !has_line_comment_or_nl {
+        format!("{{ {} }}", items.join(" "))
+    } else {
+        let mut out = String::from("{\n");
+        for it in &items {
+            let indented = spacing_utils::add_all_leading_tabs(it);
+            let _ = write!(out, "{}\n", indented);
+        }
+        out.push('}');
+        out
+    }
+}
+
+fn handle_template_template_parameter_declaration(root: Node, src: &str) -> String {
+    let mut parts = Vec::<Cow<'_, str>>::with_capacity(root.child_count());
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "template" => parts.push(Cow::Borrowed("template")),
+            "template_parameter_list" => {
+                parts.push(Cow::Owned(handle_template_parameter_list(node, src)));
+            },
+            "type_parameter_declaration" => {
+                parts.push(Cow::Owned(handle_type_parameter_declaration(node, src)));
+            },
+            "variadic_type_parameter_declaration" => {
+                parts.push(Cow::Owned(handle_variadic_type_parameter_declaration(node, src)));
+            },
+            "optional_type_parameter_declaration" => {
+                parts.push(Cow::Owned(handle_optional_type_parameter_declaration(node, src)));
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::push_expr_comment(&mut parts, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here (cpp template_template_parameter_declaration): {}: {}\n",
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    comment_utils::join_expr_parts(&parts)
+}
+
+fn handle_throw_specifier(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "throw" => result += "throw",
+            "(" => result += "(",
+            ")" => result += ")",
+            "," => result += ", ",
+            "..." => result += "...",
+            "type_descriptor" => {
+                result += &ast::handle_type_descriptor(&CTX, node, src);
+            },
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                eprintln!(
+                    "You shouldn't be here (cpp throw_specifier): {}: {}\n",
+                    node.grammar_name(),
+                    node.utf8_text(src.as_bytes()).unwrap_or("")
+                );
+                std::process::exit(1);
+            },
+        }
+    }
+    result
+}
+
+fn handle_new_declarator(root: Node, src: &str) -> String {
+    let mut result = String::new();
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "[" => result += "[",
+            "]" => result += "]",
+            "new_declarator" => result += &handle_new_declarator(node, src),
+            "comment" => {
+                let comment = ast::handle_comment(&CTX, node, src);
+                comment_utils::append_expr_comment(&mut result, &comment, node.start_byte(), node.end_byte(), src);
+            },
+            _ => {
+                if let Some(expr) = ast::try_handle_common_expr(&CTX, node, src) {
+                    result += &expr;
+                } else {
+                    eprintln!(
+                        "You shouldn't be here (cpp new_declarator): {}: {}\n",
+                        node.grammar_name(),
+                        node.utf8_text(src.as_bytes()).unwrap_or("")
+                    );
+                    std::process::exit(1);
+                }
+            },
+        }
+    }
+    result
+}
+
+fn handle_lambda_default_capture<'a>(root: Node, src: &'a str) -> &'a str {
+    for node in root.children(&mut root.walk()) {
+        match node.grammar_name() {
+            "=" => return "=",
+            "&" => return "&",
+            _ => {},
+        }
+    }
+    root.utf8_text(src.as_bytes()).unwrap_or("=")
 }
 
 #[cfg(test)]
